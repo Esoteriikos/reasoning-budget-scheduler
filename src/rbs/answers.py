@@ -10,9 +10,12 @@ _MARKER = re.compile(re.escape(ANSWER_MARKER), re.IGNORECASE)
 _NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
-def split_marker(text: str) -> tuple[str, str | None]:
-    """Split text at the first answer marker. Returns (before, answer_line or None)."""
-    m = _MARKER.search(text)
+def split_marker(text: str, start: int = 0) -> tuple[str, str | None]:
+    """Split text at the first answer marker. Returns (before, answer_line or None).
+
+    `start` skips text that is known to hold no marker.
+    """
+    m = _MARKER.search(text, max(0, start))
     if m is None:
         return text, None
     line = text[m.end() :].lstrip(" ").split("\n", 1)[0]

@@ -80,24 +80,28 @@ class _Segments:
             self.in_answer = True
             self.answer += chunk.content
             return
+        # Look for the end of reasoning only where it can be new: in this chunk, and in as much
+        # text before it as the end mark is long. Searching all of the text for every chunk
+        # would make the cost of a stream grow with the square of its length.
+        seen = len(self._content)
         self._content += chunk.content
-        text = self._content.lstrip()
         if self.mode == "auto":
+            text = self._content.lstrip()
             if len(text) < len(THINK_OPEN) and THINK_OPEN.startswith(text):
                 return  # too little text to tell tags from plain
             self.mode = "tags" if text.startswith(THINK_OPEN) else "plain"
+            seen = 0
         if self.mode == "tags":
-            text = text.removeprefix(THINK_OPEN)
-            self.reasoning, close, after = text.partition(THINK_CLOSE)
-            if close:
+            end = self._content.find(THINK_CLOSE, max(0, seen - len(THINK_CLOSE)))
+            self.reasoning = self._content if end < 0 else self._content[:end]
+            if end >= 0:
                 self.in_answer = True
-                self.answer = after
+                self.answer = self._content[end + len(THINK_CLOSE) :]
         else:
-            before, line = split_marker(self._content)
-            self.reasoning = before
+            self.reasoning, line = split_marker(self._content, seen - len(ANSWER_MARKER))
             if line is not None:
                 self.in_answer = True
-                self.answer = self._content[len(before) :]
+                self.answer = self._content[len(self.reasoning) :]
 
 
 class VLLMModel:
@@ -310,6 +314,8 @@ class VLLMModel:
             stream.close()  # aborts the request on the server when leaving early
         if request.server_cap and n.reasoning >= request.reasoning_cap:
             n.stop_reason = "cap"
+        if seg.mode == "tags":
+            seg.reasoning = seg.reasoning.lstrip().removeprefix(THINK_OPEN)
         return seg, n
 
     def _finish(self, request: Request, seg: _Segments, n: _Counts) -> Generation:

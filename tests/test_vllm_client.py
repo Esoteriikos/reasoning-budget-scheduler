@@ -3,6 +3,7 @@ import pytest
 
 from rbs.core import Item, Request
 from rbs.models import VLLMModel
+from rbs.models.vllm import _Chunk, _Segments
 from stub_server import StubServer
 
 ITEM = Item(id="a", dataset="t", question="What is 6 times 3?", gold="18")
@@ -149,3 +150,26 @@ def test_the_budget_field_is_only_sent_when_asked() -> None:
     with StubServer(plain) as srv:
         ask(srv)
         assert "thinking_token_budget" not in srv.requests[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "mode", "reasoning", "answer"),
+    [
+        ("<think>\na < b\n</think>\nFinal answer: 18", "tags", "\na < b\n", "\nFinal answer: 18"),
+        ("  <think>x</think>y", "tags", "x", "y"),
+        ("3 + 4 = 7\nFINAL answer: 7", "plain", "3 + 4 = 7\n", "FINAL answer: 7"),
+        ("< 5 so\nFinal answer: 4", "plain", "< 5 so\n", "Final answer: 4"),
+    ],
+)  # fmt: skip
+def test_the_split_does_not_depend_on_how_the_stream_is_cut(text, mode, reasoning, answer) -> None:
+    for size in range(1, len(text) + 1):
+        seg = _Segments("auto")
+        for i in range(0, len(text), size):
+            seg.feed(_Chunk(content=text[i : i + size]))
+        found = seg.reasoning.lstrip(" ").removeprefix("<think>")
+        assert (seg.mode, found, seg.answer, seg.in_answer) == (mode, reasoning, answer, True), size
+
+
+def test_a_cut_thinking_block_loses_its_opening_tag() -> None:
+    with StubServer(tags) as srv:
+        assert ask(srv, cap=4).reasoning.strip() == "six times three"

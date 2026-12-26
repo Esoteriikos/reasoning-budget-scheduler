@@ -56,7 +56,13 @@ def test_compare_runs_everything_and_reports(server, tmp_path, capsys) -> None:
                      "--batch-budgets", "128"]) == 0  # fmt: skip
     names = {p.stem for p in out.glob("*.jsonl")}
     fixed = {f"fixed-{b}" for b in (32, 64, 128, 256)}
-    assert names == fixed | {"estimated-0.1", "adaptive-k3", "bandit-128", "self-rated"}
+    assert names == fixed | {
+        "estimated-0.1",
+        "adaptive-k3",
+        "planned-128",
+        "bandit-128",
+        "self-rated",
+    }
     assert (out / "calibration" / "estimator.json").exists()
     report = capsys.readouterr().out
     assert "| adaptive-k3 |" in report and (out / "curve.png").exists()

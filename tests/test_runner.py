@@ -2,8 +2,9 @@ import json
 
 import pytest
 
+from rbs.batch import BanditPolicy
 from rbs.core import UsageError
-from rbs.policies import AdaptivePolicy, BanditPolicy, FixedPolicy
+from rbs.policies import AdaptivePolicy, FixedPolicy
 from rbs.runner import environment, read_run, run
 from scripted import ScriptedModel
 from word_problems import word_problems

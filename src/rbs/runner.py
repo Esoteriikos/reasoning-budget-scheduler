@@ -119,7 +119,7 @@ def run(
         old_head, old = read_run(part)
         if _same_run(old_head, key):
             head, records = old_head, {r["item"]: r for r in old}
-    policy.begin(items)
+    order = policy.begin(items)
 
     def work(item: Item) -> tuple[Request, Generation]:
         req = policy.plan(item)
@@ -132,7 +132,7 @@ def run(
             f.write(json.dumps(line) + "\n")
         f.flush()
         pool = ThreadPoolExecutor(max_workers=concurrency)
-        futures = [pool.submit(work, it) for it in items if it.id not in records]
+        futures = [pool.submit(work, it) for it in order if it.id not in records]
         try:
             for future in as_completed(futures):
                 if future.cancelled():

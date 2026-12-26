@@ -6,9 +6,10 @@ import httpx
 import pytest
 
 from rbs import cli
+from rbs.batch import BanditPolicy
 from rbs.core import Item, Request, UsageError
 from rbs.models import VLLMModel
-from rbs.policies import AdaptivePolicy, BanditPolicy, FixedPolicy
+from rbs.policies import AdaptivePolicy, FixedPolicy
 from rbs.runner import read_run, run
 from scripted import ScriptedModel
 from stub_server import StubServer

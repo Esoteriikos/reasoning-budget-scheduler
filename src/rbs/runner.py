@@ -170,11 +170,15 @@ def _same_run(head: dict[str, Any], key: dict[str, Any]) -> bool:
 
 
 def read_run(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The header and the item records. An unfinished last line, left by a crash, is dropped."""
-    lines = path.read_text(encoding="utf-8").split("\n")
-    if lines[-1]:
-        lines.pop()
-    objects = [json.loads(line) for line in lines if line]
+    """The header and the item records. A last line cut short by a crash is dropped."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    objects = []
+    for i, line in enumerate(lines):
+        try:
+            objects.append(json.loads(line))
+        except json.JSONDecodeError:
+            if i < len(lines) - 1:
+                raise
     return (objects[0], objects[1:]) if objects else ({}, [])
 
 

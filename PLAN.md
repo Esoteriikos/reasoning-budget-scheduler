@@ -41,62 +41,72 @@ fewer tokens. Every result table shows the fixed sweep next to the per-request p
 
 | Policy | Decides | How |
 |---|---|---|
-| `fixed` | one cap for all | the baseline; swept over several caps |
-| `estimated` | cap per request, before generation | small classifier on question text, trained on held-out solve rates from a fixed sweep; or a prompt-based self-estimate |
-| `adaptive` | stop point, during generation | streams the reasoning and stops on an answer marker, a stable candidate answer, or a repetition loop; a hard cap backs it up |
-| `bandit` | cap per request, across a batch | Thompson sampling over budget levels per difficulty bin, with a price on tokens that is raised or lowered so the batch lands on its total budget |
+| `fixed` | one cap for all | the baseline, swept over several caps |
+| `estimated` | cap per request, before generation | predicts accuracy and tokens at each level from the question text, fitted on a fixed sweep over train questions |
+| `self-rated` | cap per request, before generation | the model rates the question 1 to 5 |
+| `adaptive` | stop point, during generation | stops on a filled answer, a stable value or a loop, under a hard cap |
+| `bandit` | cap per request, across a batch | Thompson sampling over levels per difficulty bin, with a price on tokens that keeps spending on budget |
 
 ## Model interface
 
-One `Model` interface with two implementations:
-
-- `openai`: any OpenAI-compatible chat completions endpoint (llama.cpp server, vLLM,
-  hosted APIs) with configurable base URL and model name. Streams tokens so the adaptive
-  policy can stop mid-stream. When the cap is hit, a short second request forces the
-  answer. No API key is required for local servers.
-- `scripted`: a deterministic model for tests and for runs with no model available. It
-  emits reasoning of a length set by the item's difficulty and answers correctly only if
-  the budget covered that length. Every result produced with it is labelled as scripted.
+A vLLM server on a GPU machine, reached through its OpenAI-compatible chat API. Written
+against vLLM 0.36.0: `reasoning` deltas, `continuous_usage_stats`, `continue_final_message`.
 
 ## Datasets
 
-- GSM8K test set (MIT license, from the `openai/grade-school-math` repository), graded by
-  exact match on the number after `####`.
-- MATH-500 (MIT license, the 500-problem subset of Hendrycks MATH published as
-  `HuggingFaceH4/MATH-500`), graded by exact match after the standard LaTeX normalisation.
-- A synthetic set for the scripted model, with difficulty visible in the question text so
-  the estimator has something to learn.
+- GSM8K (MIT), graded by exact match on the number after `####`. Calibration uses the
+  train split, results use the test split.
+- MATH-500 (MIT), graded by exact match after LaTeX normalisation. 150 questions are held
+  out for calibration.
 
 Downloads are cached under `data/` (gitignored).
 
 ## Levels and what done means
 
-1. **Works.** `rbs quickstart` runs the fixed sweep and the three per-request policies over
-   the synthetic set with the scripted model, writes `results/*.jsonl`, and prints the
-   accuracy-versus-tokens table with bootstrap intervals and a plot. Tests pass in CI.
-   README shows the command and its real output, labelled as a scripted run.
-2. **Measured.** The same run on a real small model on CPU (Qwen2.5-1.5B-Instruct or a
-   small thinking model through llama.cpp) over at least 200 GSM8K questions. Fixed sweep
-   versus adaptive and estimated, numbers in `results/` and the README, including where
-   the per-request policies lose.
-3. **Hard part.** The difficulty estimator and the stopping rule are each tested against
-   ablations: estimator versus random budgets of the same mean, each stopping signal on
-   and off, bandit versus the best fixed cap at the same total spend.
-4. **Proven.** Failure tests (server drops the stream, cap hit on every item, batch budget
-   too small), limits stated, write-up.
+1. **Works.** `rbs compare` runs the fixed sweep and every policy against a vLLM server and
+   writes the runs, the table and the plot. Tests and lint pass in CI.
+2. **Measured.** `rbs compare` on Qwen3-8B, at least 200 GSM8K test questions and the
+   MATH-500 test questions. Numbers in `results/` and the README, including where the
+   per-request policies lose.
+3. **Hard part.** Ablations: the estimator against random budgets with the same mean, each
+   stop signal on and off, the bandit against the best fixed cap at the same spend, and
+   vLLM's own `thinking_token_budget` as a second way to enforce a cap.
+4. **Proven.** Failure tests (server drops the stream, batch budget too small), limits,
+   write-up.
+
+## Status
+
+2026-12-26:
+
+- Level 1: the code is complete and CI is green. The client has been run only against a
+  local stub that copies vLLM's stream format, never against a live vLLM server. Level 1 is
+  reached when the README quickstart has run once on a GPU machine.
+- Level 2: not started. The commands are in the README and its result rows are empty.
+
+First things to check on the GPU machine:
+
+1. `rbs run --policy fixed --budget 256 --limit 20 --out results/smoke`. In the output file,
+   `reasoning_tokens` should be at most a few over 256 and `answer` should not be empty.
+2. `uv run pytest -m gpu`.
+3. How often `forced` answers are empty with `--force followup` against `--force continue`.
 
 ## Decisions
 
-- 2026-12-25: package name `rbs`, CLI `rbs`. Plain `argparse`, `httpx` for the API client,
-  `numpy` for the estimator and bootstrap, `matplotlib` for the plot. No `openai` SDK, no
-  `sklearn`: the estimator is a few lines of logistic regression.
 - 2026-12-25: a budget is a cap on reasoning tokens, not on total tokens. The answer
-  segment gets its own small cap so a forced answer cannot blow the budget.
-- 2026-12-25: when the cap is hit, the default way to force an answer is a follow-up user
-  turn containing the partial reasoning. Assistant-prefill is offered as an option because
-  not every OpenAI-compatible server continues a trailing assistant message.
-- 2026-12-25: tokens are counted from the server's `usage` field when it is present, and
-  from streamed chunks otherwise. Both numbers are recorded so the gap is visible.
-- 2026-12-25: the bandit uses the dataset's grader as its reward. In deployment that
-  feedback would come from a verifier or from user signals; `PLAN.md` level 3 covers
-  replacing it with a learned verifier.
+  segment has its own cap. If the answer segment runs out without an answer, one is forced.
+- 2026-12-25: `argparse`, `httpx`, `numpy`, `matplotlib`. No `openai` SDK.
+- 2026-12-25: when a cap is hit, the default way to get an answer is a follow-up user turn
+  containing the partial reasoning, because it works with every chat template.
+- 2026-12-26: vLLM only. The model and problem generators used for testing policy logic are
+  test doubles under `tests/`.
+- 2026-12-26: tokens come from the server's running usage count, not from counting chunks.
+- 2026-12-26: the estimator predicts accuracy and cost per level instead of the budget a
+  question needs, so unsolvable questions get a small budget. It trains with torch, on CUDA
+  when available. torch is an optional extra because prediction needs only numpy.
+- 2026-12-26: MATH's human difficulty level is not a feature, since real requests have none.
+- 2026-12-26: policies are compared with the fixed curve at equal mean tokens, by linear
+  interpolation. No gain is reported below the cheapest fixed budget.
+- 2026-12-26: the API key is read from the environment only, because result files record the
+  command line.
+- 2026-12-26: the bandit uses the dataset's grader as its reward. Replacing it with a
+  verifier is level 3 work.

@@ -6,6 +6,7 @@ bootstrap resamples items, and each resample uses the same items for every run.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,7 @@ class Row:
     tokens: float
     tokens_ci: tuple[float, float]
     p50_latency_s: float
-    forced: float
+    endings: str  # how reasoning ended, such as `finished 80, cap 20`, in percent
     # Compared with the fixed curve at the same mean tokens. None below the sweep's range.
     gain: float | None = None
     gain_ci: tuple[float, float] | None = None
@@ -46,12 +47,13 @@ class Row:
     lost: int = 0
 
 
-def _interval(samples: np.ndarray) -> tuple[float, float]:
+def interval(samples: np.ndarray) -> tuple[float, float]:
+    """The 95% interval of bootstrap samples."""
     low, high = np.percentile(samples, [2.5, 97.5])
     return float(low), float(high)
 
 
-def _fixed_accuracy_at(tokens: float, fixed_tokens: np.ndarray, fixed_acc: np.ndarray) -> float:
+def fixed_accuracy_at(tokens: float, fixed_tokens: np.ndarray, fixed_acc: np.ndarray) -> float:
     """Accuracy of the fixed curve at a given mean spend.
 
     The straight line between two budgets is reachable: use one budget for some requests and
@@ -90,23 +92,26 @@ def summarize(paths: list[Path], seed: int = 0) -> tuple[list[Row], list[dict[st
             name=heads[i]["name"],
             family=heads[i]["config"]["policy"],
             accuracy=float(acc[i]),
-            accuracy_ci=_interval(acc_s[i]),
+            accuracy_ci=interval(acc_s[i]),
             tokens=float(tok[i]),
-            tokens_ci=_interval(tok_s[i]),
+            tokens_ci=interval(tok_s[i]),
             p50_latency_s=float(np.median([r["latency_s"] for r in recs])),
-            forced=float(np.mean([r["forced"] for r in recs])),
+            endings=", ".join(
+                f"{why} {100 * n / len(recs):.0f}"
+                for why, n in Counter(r["stop_reason"] for r in recs).most_common()
+            ),
         )
         if i in others:
             best = correct[fixed[-1]]
             row.won = int(((correct[i] == 1) & (best == 0)).sum())
             row.lost = int(((correct[i] == 0) & (best == 1)).sum())
             if tok[i] >= tok[fixed].min():
-                row.gain = float(acc[i]) - _fixed_accuracy_at(tok[i], tok[fixed], acc[fixed])
-                row.gain_ci = _interval(
+                row.gain = float(acc[i]) - fixed_accuracy_at(tok[i], tok[fixed], acc[fixed])
+                row.gain_ci = interval(
                     np.array(
                         [
                             acc_s[i, b]
-                            - _fixed_accuracy_at(tok_s[i, b], tok_s[fixed, b], acc_s[fixed, b])
+                            - fixed_accuracy_at(tok_s[i, b], tok_s[fixed, b], acc_s[fixed, b])
                             for b in range(RESAMPLES)
                         ]
                     )
@@ -115,10 +120,13 @@ def summarize(paths: list[Path], seed: int = 0) -> tuple[list[Row], list[dict[st
     return rows, heads
 
 
-def _pct(x: float, ci: tuple[float, float] | None, sign: str = "") -> str:
-    if ci is None:
-        return f"{100 * x:{sign}.1f}"
+def _points(x: float, ci: tuple[float, float], sign: str = "") -> str:
     return f"{100 * x:{sign}.1f} [{100 * ci[0]:{sign}.1f}, {100 * ci[1]:{sign}.1f}]"
+
+
+def signed_points(x: float, ci: tuple[float, float]) -> str:
+    """A difference in accuracy points with its interval."""
+    return _points(x, ci, "+")
 
 
 def to_markdown(rows: list[Row], head: dict[str, Any], plot: str | None = None) -> str:
@@ -134,7 +142,7 @@ def to_markdown(rows: list[Row], head: dict[str, Any], plot: str | None = None) 
         "",
         "Brackets are 95% intervals from a paired bootstrap over questions.",
         "",
-        "| Policy | Accuracy % | Mean tokens | p50 latency s | Cut off % "
+        "| Policy | Accuracy % | Mean tokens | p50 latency s | Reasoning ended by, % "
         "| Gain over fixed at equal tokens, points | Won / lost |",
         "|---|---|---|---|---|---|---|",
     ]
@@ -142,12 +150,12 @@ def to_markdown(rows: list[Row], head: dict[str, Any], plot: str | None = None) 
         if r.family == "fixed":
             gain, flips = "baseline", ""
         else:
-            gain = "below the sweep" if r.gain is None else _pct(r.gain, r.gain_ci, "+")
+            gain = signed_points(r.gain, r.gain_ci) if r.gain_ci else "below the sweep"
             flips = f"{r.won} / {r.lost}"
         lines.append(
-            f"| {r.name} | {_pct(r.accuracy, r.accuracy_ci)} "
+            f"| {r.name} | {_points(r.accuracy, r.accuracy_ci)} "
             f"| {r.tokens:.0f} [{r.tokens_ci[0]:.0f}, {r.tokens_ci[1]:.0f}] "
-            f"| {r.p50_latency_s:.2f} | {100 * r.forced:.0f} | {gain} | {flips} |"
+            f"| {r.p50_latency_s:.2f} | {r.endings} | {gain} | {flips} |"
         )
     lines += [
         "",
@@ -222,13 +230,18 @@ def plot(rows: list[Row], path: Path, title: str) -> None:
     plt.close(fig)
 
 
-def write_report(run_dir: Path) -> Path:
-    """Write `report.md` and `curve.png` for the runs in a directory."""
+def write_report(run_dir: Path, baseline_dir: Path | None = None) -> Path:
+    """Write `report.md` and `curve.png` for the runs in a directory.
+
+    With `baseline_dir`, the fixed-budget runs come from there.
+    """
     paths = sorted(run_dir.glob("*.jsonl"))
+    if baseline_dir:
+        paths = sorted(baseline_dir.glob("fixed-*.jsonl")) + paths
     if not paths:
         raise UsageError(f"no runs in {run_dir}")
     rows, heads = summarize(paths)
-    head = heads[0]
+    head = heads[-1]
     title = f"{head['model']} on {head['data']['dataset']}, {head['n']} questions"
     plot(rows, run_dir / "curve.png", title)
     out = run_dir / "report.md"

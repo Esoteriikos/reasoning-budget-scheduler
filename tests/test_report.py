@@ -11,7 +11,13 @@ def write(path, config, correct, tokens, model="m"):
         "data": {"dataset": "d", "split": "test"}, "concurrency": 1, "rbs": "0", "command": "rbs x",
     }  # fmt: skip
     lines = [head] + [
-        {"item": str(i), "correct": bool(c), "tokens": tokens, "latency_s": 1.0, "forced": False}
+        {
+            "item": str(i),
+            "correct": bool(c),
+            "tokens": tokens,
+            "latency_s": 1.0,
+            "stop_reason": "cap",
+        }
         for i, c in enumerate(correct)
     ]
     path.write_text("\n".join(json.dumps(x) for x in lines))

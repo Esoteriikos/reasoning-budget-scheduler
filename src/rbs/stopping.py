@@ -48,18 +48,20 @@ def is_looping(text: str, repeats: int = 4, min_words: int = 24, max_period: int
     return False
 
 
+SIGNALS = ("answered", "stable", "loop")
+
+
 @dataclass
 class EarlyStop:
     """A stop rule. Holds the state of one stream, so make a new one per request.
 
     - `answered`: the reasoning already contains a filled answer marker or a boxed value.
-    - `stable`: the last `stable_k` stated values agree. 0 turns this off.
+    - `stable`: the last `stable_k` stated values agree.
     - `loop`: the text has started repeating itself.
     """
 
     stable_k: int = 3
-    on_answer: bool = True
-    on_loop: bool = True
+    signals: tuple[str, ...] = SIGNALS
     min_tokens: int = 32
     every: int = 8
     _next_check: int = field(default=0, init=False)
@@ -69,10 +71,10 @@ class EarlyStop:
             return None
         self._next_check = n_tokens + self.every
         tail = text[-WINDOW_CHARS:]
-        if self.on_answer and (_ANSWERED.search(tail) or last_boxed(tail)):
+        if "answered" in self.signals and (_ANSWERED.search(tail) or last_boxed(tail)):
             return "answered"
-        if self.stable_k and is_stable(tail, self.stable_k):
+        if "stable" in self.signals and is_stable(tail, self.stable_k):
             return "stable"
-        if self.on_loop and is_looping(tail):
+        if "loop" in self.signals and is_looping(tail):
             return "loop"
         return None

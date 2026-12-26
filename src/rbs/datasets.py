@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -29,19 +30,26 @@ def cache_dir() -> Path:
     return Path(os.environ.get("RBS_DATA_DIR", "data"))
 
 
-def download(url: str, dest: Path) -> Path:
+def download(url: str, dest: Path, retries: int = 4) -> Path:
     """Fetch url to dest once. Writes to a temp file first so a failed download leaves nothing."""
     if dest.exists() and dest.stat().st_size > 0:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    with httpx.stream("GET", url, follow_redirects=True, timeout=120.0) as r:
-        r.raise_for_status()
-        with tmp.open("wb") as f:
-            for chunk in r.iter_bytes():
-                f.write(chunk)
-    tmp.replace(dest)
-    return dest
+    last: Exception | None = None
+    for attempt in range(retries):
+        try:
+            with httpx.stream("GET", url, follow_redirects=True, timeout=120.0) as r:
+                r.raise_for_status()
+                with tmp.open("wb") as f:
+                    for chunk in r.iter_bytes():
+                        f.write(chunk)
+            tmp.replace(dest)
+            return dest
+        except (httpx.TransportError, httpx.HTTPStatusError) as e:
+            last = e
+            time.sleep(2.0 * (attempt + 1))
+    raise RuntimeError(f"could not download {url} after {retries} tries: {last}")
 
 
 def _read_jsonl(path: Path) -> list[dict]:

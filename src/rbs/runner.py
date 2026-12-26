@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 
 import rbs
-from rbs.core import Generation, Item, Request
+from rbs.core import Generation, Item, Request, UsageError
 from rbs.datasets import grade
 from rbs.estimator import BudgetEstimator, fit
 from rbs.models import Model
@@ -66,6 +66,8 @@ def _record(req: Request, gen: Generation, correct: bool) -> dict[str, Any]:
         "overhead_tokens": req.overhead_tokens,
         "prompt_tokens": gen.prompt_tokens,
         "latency_s": round(gen.latency_s, 4),
+        "retries": gen.retries,
+        "wasted_tokens": gen.wasted_tokens,
         "stop_reason": gen.stop_reason,
         "forced": gen.forced,
         "estimate": req.estimate,
@@ -86,57 +88,94 @@ def run(
 ) -> Path:
     """Run every item and write `<out_dir>/<policy name>.jsonl`.
 
-    `data` says which items these are (dataset, split, seed, limit). If the file already
-    exists for the same policy, model, data and concurrency, it is kept, so a sweep that was
-    interrupted continues where it stopped.
+    `data` says which items these are (dataset, split, seed, limit).
+
+    Results are appended to a `.part` file as they arrive. If a request still fails after its
+    retries, the run stops: scoring it as wrong would count a server problem against the
+    policy. The same call then continues from the `.part` file. A policy that learns starts
+    over, because its plans depend on the order in which results came back.
+
+    A finished run with the same settings is kept. One with other settings is never replaced.
     """
     out = out_dir / f"{policy.name}.jsonl"
+    part = out.with_suffix(".part")
     key = {
         "name": policy.name,
         "config": policy.config(),
         "model": model.name,
+        "client": model.config(),
         "data": data,
         "n": len(items),
         "concurrency": concurrency,
     }
     if out.exists():
-        old, _ = read_run(out)
-        if {k: old.get(k) for k in key} == json.loads(json.dumps(key)):
+        if _same_run(read_run(out)[0], key):
             return out
+        raise UsageError(f"{out} holds a run with other settings. Use another --out or move it.")
 
+    head = {**key, **env}
+    records: dict[str, dict[str, Any]] = {}
+    if part.exists() and not policy.learns:
+        old_head, old = read_run(part)
+        if _same_run(old_head, key):
+            head, records = old_head, {r["item"]: r for r in old}
     policy.begin(items)
 
     def work(item: Item) -> tuple[Request, Generation]:
         req = policy.plan(item)
         return req, model.generate(req)
 
-    records: dict[str, dict[str, Any]] = {}
-    pool = ThreadPoolExecutor(max_workers=concurrency)
-    try:
-        for future in as_completed([pool.submit(work, it) for it in items]):
-            req, gen = future.result()
-            correct = grade(req.item, gen.answer)
-            policy.observe(req, gen, correct)
-            records[req.item.id] = _record(req, gen, correct)
-            if progress:
-                progress(policy.name, len(records), len(items))
-    finally:
-        pool.shutdown(cancel_futures=True)
-
     out_dir.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".part")
-    with tmp.open("w", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps({**key, **env}) + "\n")
-        for item in items:
-            f.write(json.dumps(records[item.id]) + "\n")
-    tmp.replace(out)
+    failure: BaseException | None = None
+    with part.open("w", encoding="utf-8", newline="\n") as f:
+        for line in (head, *records.values()):
+            f.write(json.dumps(line) + "\n")
+        f.flush()
+        pool = ThreadPoolExecutor(max_workers=concurrency)
+        futures = [pool.submit(work, it) for it in items if it.id not in records]
+        try:
+            for future in as_completed(futures):
+                if future.cancelled():
+                    continue
+                if future.exception():
+                    # Start nothing new, but keep the results of requests already in flight.
+                    failure = failure or future.exception()
+                    for other in futures:
+                        other.cancel()
+                    continue
+                req, gen = future.result()
+                correct = grade(req.item, gen.answer)
+                policy.observe(req, gen, correct)
+                records[req.item.id] = record = _record(req, gen, correct)
+                f.write(json.dumps(record) + "\n")
+                f.flush()
+                if progress:
+                    progress(policy.name, len(records), len(items))
+        finally:
+            pool.shutdown(cancel_futures=True)
+    if failure:
+        raise failure
+
+    done = part.with_suffix(".done")
+    with done.open("w", encoding="utf-8", newline="\n") as f:
+        for line in (head, *(records[it.id] for it in items)):
+            f.write(json.dumps(line) + "\n")
+    done.replace(out)
+    part.unlink()
     return out
 
 
+def _same_run(head: dict[str, Any], key: dict[str, Any]) -> bool:
+    return {k: head.get(k) for k in key} == json.loads(json.dumps(key))
+
+
 def read_run(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    with path.open(encoding="utf-8") as f:
-        head, *records = (json.loads(line) for line in f if line.strip())
-    return head, records
+    """The header and the item records. An unfinished last line, left by a crash, is dropped."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    if lines[-1]:
+        lines.pop()
+    objects = [json.loads(line) for line in lines if line]
+    return (objects[0], objects[1:]) if objects else ({}, [])
 
 
 def fit_from_runs(paths: list[Path], items: list[Item]) -> BudgetEstimator:

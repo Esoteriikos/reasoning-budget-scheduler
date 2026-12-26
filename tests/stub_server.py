@@ -39,7 +39,10 @@ class StubServer:
                 self.wfile.write(data)
 
             def do_GET(self) -> None:  # noqa: N802
-                self._json(200, {"data": [{"id": "served-model"}]})
+                if self.path == "/version":
+                    self._json(200, {"version": "0.0-stub"})
+                else:
+                    self._json(200, {"data": [{"id": "served-model"}]})
 
             def do_POST(self) -> None:  # noqa: N802
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

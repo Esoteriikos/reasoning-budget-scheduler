@@ -21,6 +21,9 @@ dependencies = [
   "matplotlib>=3.8",
 ]
 
+[project.optional-dependencies]
+fit = ["torch>=2.4"]
+
 [project.urls]
 Homepage = "https://github.com/Esoteriikos/reasoning-budget-scheduler"
 
@@ -51,3 +54,4 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["gpu: needs a CUDA device"]

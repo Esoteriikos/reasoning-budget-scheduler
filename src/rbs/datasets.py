@@ -24,6 +24,8 @@ GSM8K_URL = (
 MATH500_URL = "https://huggingface.co/datasets/HuggingFaceH4/MATH-500/resolve/main/test.jsonl"
 
 DATASETS = ("gsm8k", "math500")
+SPLITS = ("train", "test")
+MATH500_TRAIN = 150  # MATH-500 ships no train split, so this many questions are held out
 
 
 def cache_dir() -> Path:
@@ -111,20 +113,24 @@ def load_math500(path: Path | None = None) -> list[Item]:
 
 def load(
     name: str,
+    split: str = "test",
     limit: int | None = None,
     seed: int = 0,
-    shuffle: bool = True,
     path: Path | None = None,
 ) -> list[Item]:
+    """Items in a seeded random order. The train and test splits never share an item."""
+    if split not in SPLITS:
+        raise ValueError(f"unknown split {split!r}; choose from {SPLITS}")
     if name == "gsm8k":
-        items = load_gsm8k(path=path)
+        items = load_gsm8k(split, path=path)
     elif name == "math500":
         items = load_math500(path=path)
+        random.Random(0).shuffle(items)  # the split must not depend on `seed`
+        items = items[:MATH500_TRAIN] if split == "train" else items[MATH500_TRAIN:]
     else:
         raise ValueError(f"unknown dataset {name!r}; choose from {DATASETS}")
-    if shuffle:
-        random.Random(seed).shuffle(items)
-    return items[:limit] if limit else items
+    random.Random(seed).shuffle(items)
+    return items[:limit]
 
 
 def grader(item: Item) -> Callable[[str, str], bool]:

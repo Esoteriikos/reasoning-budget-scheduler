@@ -6,17 +6,17 @@ import re
 
 from rbs.core import ANSWER_MARKER
 
+_MARKER = re.compile(re.escape(ANSWER_MARKER), re.IGNORECASE)
 _NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
 def split_marker(text: str) -> tuple[str, str | None]:
     """Split text at the first answer marker. Returns (before, answer_line or None)."""
-    idx = text.find(ANSWER_MARKER)
-    if idx < 0:
+    m = _MARKER.search(text)
+    if m is None:
         return text, None
-    after = text[idx + len(ANSWER_MARKER) :]
-    line = after.split("\n", 1)[0]
-    return text[:idx], line.strip()
+    line = text[m.end() :].lstrip(" ").split("\n", 1)[0]
+    return text[: m.start()], line.strip(" *")
 
 
 def last_boxed(text: str) -> str | None:
@@ -55,6 +55,13 @@ def extract_answer(text: str, numeric: bool) -> str:
     if numeric:
         return last_number(text) or ""
     return text.strip().split("\n")[-1].strip() if text.strip() else ""
+
+
+def has_answer(text: str, numeric: bool) -> bool:
+    """True if text states an answer: a filled marker line, a boxed value, or any number."""
+    if split_marker(text)[1] or last_boxed(text) is not None:
+        return True
+    return numeric and last_number(text) is not None
 
 
 # --- numeric grading (GSM8K) -------------------------------------------------------------
@@ -157,8 +164,4 @@ def latex_match(pred: str, gold: str) -> bool:
     p, g = normalize_latex(pred), normalize_latex(gold)
     if p == g:
         return True
-    return (
-        numeric_match(p, g)
-        if _NUMBER.fullmatch(p or "x") and _NUMBER.fullmatch(g or "x")
-        else False
-    )
+    return bool(_NUMBER.fullmatch(p) and _NUMBER.fullmatch(g)) and numeric_match(p, g)

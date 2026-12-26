@@ -24,32 +24,46 @@ class Item:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Rating:
+    """A model's own difficulty rating (1 to 5, or None) and the tokens it cost."""
+
+    value: float | None
+    tokens: int
+
+
 @dataclass
 class Request:
-    """What a policy asks the model to do for one item."""
+    """What a policy asks the model to do for one item.
+
+    `estimate` and `overhead_tokens` record how the cap was chosen and what choosing it cost.
+    """
 
     item: Item
     reasoning_cap: int
-    answer_cap: int = 48
+    answer_cap: int = 128
     stop: StopRule | None = None
+    estimate: float | None = None
+    overhead_tokens: int = 0
 
 
 @dataclass
 class Generation:
-    """What came back from the model for one request."""
+    """What came back from the model for one request.
+
+    `stop_reason` is `finished` (the model closed its reasoning), `cap`, `eos`, or the name
+    of the stop rule that fired. `forced` means a second request asked for the answer.
+    """
 
     reasoning: str
     answer: str
     reasoning_tokens: int
     answer_tokens: int
     prompt_tokens: int
-    latency_s: float
     stop_reason: str
     forced: bool = False
-    requests: int = 1
-    reported_completion_tokens: int | None = None
-    raw: dict[str, Any] = field(default_factory=dict)
+    latency_s: float = 0.0
 
     @property
-    def total_tokens(self) -> int:
+    def completion_tokens(self) -> int:
         return self.reasoning_tokens + self.answer_tokens

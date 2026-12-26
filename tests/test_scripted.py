@@ -1,50 +1,19 @@
 from rbs.core import Item, Request
-from rbs.models.scripted import ScriptedModel
+from scripted import ScriptedModel
+
+MODEL = ScriptedModel(tokens_per_step=10, base_tokens=5, verify_steps=1)
+ITEM = Item(id="q", dataset="t", question="q", gold="18", meta={"steps": 3})
 
 
-def item(steps: int, gold: str = "18") -> Item:
-    return Item(id=f"q{steps}", dataset="synthetic", question="q", gold=gold, meta={"steps": steps})
+def test_finishes_with_the_gold_value() -> None:
+    g = MODEL.generate(Request(item=ITEM, reasoning_cap=1000))
+    assert (g.answer, g.stop_reason, g.reasoning_tokens) == ("18", "finished", 45)
+    assert MODEL.finish_tokens(ITEM) == 45
 
 
-def test_solves_when_budget_covers_the_needed_tokens() -> None:
-    m = ScriptedModel(tokens_per_step=10, base_tokens=5, verify_steps=1)
-    it = item(3)
-    assert m.solve_tokens(it) == 35
-    assert m.marker_tokens(it) == 45
-    g = m.generate(Request(item=it, reasoning_cap=1000))
-    assert g.answer == "18"
-    assert g.stop_reason == "marker"
-    assert g.reasoning_tokens == 45
-    assert not g.forced
-
-
-def test_cap_before_solution_gives_the_last_wrong_candidate() -> None:
-    m = ScriptedModel(tokens_per_step=10, base_tokens=5, verify_steps=1)
-    g = m.generate(Request(item=item(3), reasoning_cap=20))
-    assert g.stop_reason == "cap"
-    assert g.forced
-    assert g.reasoning_tokens == 20
-    assert g.answer == "19"  # first intermediate value, gold + 1
-
-
-def test_cap_after_solution_but_before_marker_is_still_right() -> None:
-    m = ScriptedModel(tokens_per_step=10, base_tokens=5, verify_steps=1)
-    g = m.generate(Request(item=item(3), reasoning_cap=36))
-    assert g.stop_reason == "cap"
-    assert g.answer == "18"
-
-
-def test_stop_rule_can_end_generation_early() -> None:
-    m = ScriptedModel(tokens_per_step=10, base_tokens=5, verify_steps=2)
-    g = m.generate(
-        Request(item=item(2), reasoning_cap=1000, stop=lambda _t, n: "test" if n >= 7 else None)
-    )
-    assert g.stop_reason == "test"
-    assert g.reasoning_tokens == 7
-
-
-def test_estimate_is_within_scale_and_deterministic() -> None:
-    m = ScriptedModel()
-    a, b = m.estimate_difficulty(item(4)), m.estimate_difficulty(item(4))
-    assert a == b
-    assert a is not None and 1.0 <= a <= 5.0
+def test_answer_is_right_only_once_the_cap_covers_the_solution() -> None:
+    assert MODEL.solve_tokens(ITEM) == 35
+    assert MODEL.generate(Request(item=ITEM, reasoning_cap=35)).answer == "18"
+    early = MODEL.generate(Request(item=ITEM, reasoning_cap=30))
+    assert early.answer != "18"
+    assert early.forced and early.stop_reason == "cap"

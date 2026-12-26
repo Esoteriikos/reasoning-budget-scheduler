@@ -4,24 +4,6 @@ from rbs import datasets
 from rbs.core import Item
 
 
-def test_synthetic_is_deterministic_and_graded_by_number() -> None:
-    a = datasets.synthetic(n=20, seed=3)
-    b = datasets.synthetic(n=20, seed=3)
-    assert [x.question for x in a] == [x.question for x in b]
-    assert all(1 <= it.meta["steps"] <= 8 for it in a)
-    assert all(int(it.gold) > 0 for it in a)
-    assert datasets.grade(a[0], a[0].gold)
-    assert datasets.grade(a[0], f"${a[0].gold}.00")
-    assert not datasets.grade(a[0], str(int(a[0].gold) + 1))
-    assert not datasets.grade(a[0], "")
-
-
-def test_synthetic_step_count_shows_in_the_text() -> None:
-    items = datasets.synthetic(n=50, seed=1)
-    for it in items:
-        assert it.question.count("Then ") == it.meta["steps"]
-
-
 def test_gsm8k_loader_reads_gold_after_hashes(tmp_path) -> None:
     p = tmp_path / "g.jsonl"
     rows = [

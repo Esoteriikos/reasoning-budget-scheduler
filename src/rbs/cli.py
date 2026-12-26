@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from rbs import __version__
+from rbs.batch import BanditPolicy, PlannedPolicy
 from rbs.core import UsageError
 from rbs.datasets import DATASETS, SPLITS, load
 from rbs.estimator import BudgetEstimator
@@ -19,7 +20,6 @@ from rbs.models.vllm import FORCE_MODES, MODES
 from rbs.policies import (
     DEFAULT_LEVELS,
     AdaptivePolicy,
-    BanditPolicy,
     EstimatedPolicy,
     FixedPolicy,
     Policy,
@@ -73,6 +73,7 @@ def cmd_compare(args: argparse.Namespace) -> None:
         *fixed,
         *(EstimatedPolicy(estimator, price) for price in args.prices),
         *(AdaptivePolicy(max(args.levels), k) for k in args.stable_k),
+        *(PlannedPolicy(b, estimator) for b in args.batch_budgets),
         *(BanditPolicy(b, args.levels, estimator, seed=args.seed) for b in args.batch_budgets),
         SelfRatedPolicy(model, args.levels),
     ]
@@ -84,13 +85,14 @@ def cmd_run(args: argparse.Namespace) -> None:
     model = _model(args)
     model.check_fits(args.budget if args.policy in {"fixed", "adaptive"} else max(args.levels))
     estimator = BudgetEstimator.load(args.estimator) if args.estimator else None
-    if args.policy == "estimated" and estimator is None:
-        raise UsageError("--policy estimated needs --estimator")
+    if args.policy in {"estimated", "planned"} and estimator is None:
+        raise UsageError(f"--policy {args.policy} needs --estimator")
     policy: Policy = {
         "fixed": lambda: FixedPolicy(args.budget),
         "estimated": lambda: EstimatedPolicy(estimator, args.price),
         "self-rated": lambda: SelfRatedPolicy(model, args.levels),
         "adaptive": lambda: AdaptivePolicy(args.budget, args.stable_k),
+        "planned": lambda: PlannedPolicy(args.budget, estimator),
         "bandit": lambda: BanditPolicy(args.budget, args.levels, estimator, seed=args.seed),
     }[args.policy]()
     items, data = _items(args, args.split, args.limit)
@@ -132,14 +134,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prices", type=_floats, default=(0.02, 0.05, 0.1), metavar="P,P,...")
     p.add_argument("--stable-k", type=_ints, default=(2, 3, 5), metavar="K,K,...")
     p.add_argument("--batch-budgets", type=_ints, default=(256, 512, 1024), metavar="N,N,...",
-                   help="bandit budgets, in mean tokens per request")  # fmt: skip
+                   help="planned and bandit budgets, in mean tokens per request")  # fmt: skip
     p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("run", parents=[common], help="run one policy")
     p.add_argument("--policy", required=True,
-                   choices=("fixed", "estimated", "self-rated", "adaptive", "bandit"))  # fmt: skip
+                   choices=("fixed", "estimated", "self-rated", "adaptive",
+                            "planned", "bandit"))  # fmt: skip
     p.add_argument("--budget", type=int, default=1024,
-                   help="fixed and adaptive: the cap; bandit: mean tokens per request")  # fmt: skip
+                   help="fixed, adaptive: the cap; planned, bandit: mean per request")  # fmt: skip
     p.add_argument("--price", type=float, default=0.05,
                    help="estimated: accuracy given up to save 1000 tokens")  # fmt: skip
     p.add_argument("--stable-k", type=int, default=3)

@@ -1,11 +1,10 @@
 import numpy as np
 
-from rbs.core import Generation, Item, Rating
+from rbs.core import Item, Rating
 from rbs.datasets import grade
 from rbs.estimator import BudgetEstimator, features
 from rbs.policies import (
     AdaptivePolicy,
-    BanditPolicy,
     EstimatedPolicy,
     FixedPolicy,
     SelfRatedPolicy,
@@ -91,34 +90,3 @@ def test_adaptive_requests_do_not_share_stop_state() -> None:
     item = word_problems(1)[0]
     request = policy.plan(item)
     assert request.new_stop() is not request.new_stop()
-
-
-def test_bandit_stays_within_its_total_and_uses_most_of_it() -> None:
-    items = word_problems(300, seed=11)
-    mean, _, _ = play(BanditPolicy(110, LEVELS), items, ScriptedModel())
-    assert 0.8 * 110 <= mean <= 1.02 * 110
-
-
-def test_bandit_learns_which_level_pays_off() -> None:
-    class Threshold:
-        """Right exactly when the cap is at least 128. Uses the whole cap."""
-
-        def generate(self, req):
-            ok = req.reasoning_cap >= 128
-            return Generation("", req.item.gold if ok else "", req.reasoning_cap, 0, 0, "cap")
-
-    _, _, caps = play(BanditPolicy(128, LEVELS), word_problems(400), Threshold())
-    assert np.mean([c == 128 for c in caps[200:]]) > 0.8
-
-
-def test_bandit_reserves_tokens_of_requests_in_flight() -> None:
-    items = word_problems(40)
-    policy = BanditPolicy(48, LEVELS)
-    policy.begin(items)
-    policy.price = 0.0  # so that only the reservation limits spending
-    reserved = 0
-    for it in items:  # nothing comes back while these are planned
-        cap = policy.plan(it).reasoning_cap
-        reserved += cap
-        assert cap == LEVELS[0] or reserved <= 48 * 40
-    assert reserved > 0.8 * 48 * 40

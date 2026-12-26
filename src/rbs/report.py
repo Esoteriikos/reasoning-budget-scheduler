@@ -20,7 +20,8 @@ FAMILY_TITLES = {
     "estimated": "Estimated from the question",
     "self-rated": "Rated by the model",
     "adaptive": "Stopped during reasoning",
-    "bandit": "Allocated across the batch",
+    "planned": "Planned across the batch",
+    "bandit": "Learned across the batch",
 }
 
 

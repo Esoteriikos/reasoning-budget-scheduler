@@ -1,14 +1,12 @@
 """Budget policies. Each one turns an item into a Request.
 
-`plan` runs on worker threads, `observe` on the thread that collects results. Only the bandit
-learns while it runs, and it guards its state with a lock.
+`plan` runs on worker threads, `observe` on the thread that collects results. The policies
+here decide each request on its own. Those that share one budget are in `rbs.batch`.
 """
 
 from __future__ import annotations
 
-import random
-import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import numpy as np
@@ -27,7 +25,9 @@ class Policy(Protocol):
     @property
     def name(self) -> str: ...
 
-    def begin(self, items: list[Item]) -> None: ...
+    def begin(self, items: list[Item]) -> list[Item]:
+        """Prepare for a batch, and return it in the order to run it."""
+        ...
 
     def plan(self, item: Item) -> Request: ...
 
@@ -39,8 +39,8 @@ class Policy(Protocol):
 class _Stateless:
     learns = False
 
-    def begin(self, items: list[Item]) -> None:
-        pass
+    def begin(self, items: list[Item]) -> list[Item]:
+        return items
 
     def observe(self, request: Request, gen: Generation, correct: bool) -> None:
         pass
@@ -137,93 +137,3 @@ class AdaptivePolicy(_Stateless):
 
     def config(self) -> dict[str, Any]:
         return {"policy": "adaptive", "cap": self.cap, "stable_k": self.stable_k}
-
-
-@dataclass
-class BanditPolicy:
-    """Spend a total budget of `tokens_per_item * len(items)` over a batch.
-
-    Arms are budget levels and the context is a difficulty bin. Each (bin, arm) keeps a Beta
-    posterior of the chance of a right answer and a running mean of the tokens used. Thompson
-    sampling picks the arm with the highest sampled chance minus price times cost. The price
-    rises when an item costs more than its share of the budget and falls when it costs less,
-    which is dual ascent on the budget constraint.
-
-    A longer cap continues the same reasoning, so a success also counts for every larger arm
-    and a failure for every smaller one.
-
-    Tokens of requests in flight are reserved, so concurrent requests cannot each spend the
-    same remainder. Once the budget is gone, items get the smallest level.
-    """
-
-    learns = True
-
-    tokens_per_item: int
-    levels: tuple[int, ...] = DEFAULT_LEVELS
-    estimator: BudgetEstimator | None = None
-    bins: int = 3
-    step: float = 0.05
-    seed: int = 0
-    price: float = field(default=0.2, init=False)
-    spent: int = field(default=0, init=False)
-    _reserved: int = field(default=0, init=False)
-    _bin_of: dict[str, int] = field(default_factory=dict, init=False)
-    _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
-
-    @property
-    def name(self) -> str:
-        return f"bandit-{self.tokens_per_item}"
-
-    def _score(self, item: Item) -> float:
-        return self.estimator.difficulty(item) if self.estimator else len(item.question)
-
-    def begin(self, items: list[Item]) -> None:
-        self.total = self.tokens_per_item * len(items)
-        order = sorted(items, key=self._score)
-        self._bin_of = {it.id: i * self.bins // len(order) for i, it in enumerate(order)}
-        shape = (self.bins, len(self.levels))
-        self._wins = np.ones(shape)
-        self._losses = np.ones(shape)
-        self._cost_sum = np.tile(np.asarray(self.levels, dtype=float), (self.bins, 1))
-        self._cost_n = np.ones(shape)
-        self._rng = random.Random(self.seed)
-
-    def plan(self, item: Item) -> Request:
-        with self._lock:
-            b = self._bin_of[item.id]
-            free = self.total - self.spent - self._reserved
-            arm, best = 0, float("-inf")
-            for a, level in enumerate(self.levels):
-                if level > free:
-                    break
-                chance = self._rng.betavariate(self._wins[b, a], self._losses[b, a])
-                cost = self._cost_sum[b, a] / self._cost_n[b, a] / self.tokens_per_item
-                if chance - self.price * cost > best:
-                    arm, best = a, chance - self.price * cost
-            self._reserved += self.levels[arm]
-            return Request(item=item, reasoning_cap=self.levels[arm])
-
-    def observe(self, request: Request, gen: Generation, correct: bool) -> None:
-        with self._lock:
-            b = self._bin_of[request.item.id]
-            a = self.levels.index(request.reasoning_cap)
-            if correct:
-                self._wins[b, a:] += 1
-            else:
-                self._losses[b, : a + 1] += 1
-            used = gen.completion_tokens
-            self._cost_sum[b, a] += used
-            self._cost_n[b, a] += 1
-            self._reserved -= request.reasoning_cap
-            self.spent += used
-            self.price = max(0.0, self.price + self.step * (used / self.tokens_per_item - 1.0))
-
-    def config(self) -> dict[str, Any]:
-        return {
-            "policy": "bandit",
-            "tokens_per_item": self.tokens_per_item,
-            "levels": list(self.levels),
-            "bins": self.bins,
-            "context": "estimator" if self.estimator else "question length",
-            "seed": self.seed,
-        }

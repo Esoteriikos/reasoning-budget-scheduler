@@ -4,26 +4,151 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
+from typing import Any
 
 from rbs import __version__
+from rbs.datasets import DATASETS, SPLITS, load
+from rbs.estimator import BudgetEstimator
+from rbs.models import VLLMModel
+from rbs.models.vllm import FORCE_MODES, MODES
+from rbs.policies import (
+    DEFAULT_LEVELS,
+    AdaptivePolicy,
+    BanditPolicy,
+    EstimatedPolicy,
+    FixedPolicy,
+    Policy,
+    SelfRatedPolicy,
+)
+from rbs.report import write_report
+from rbs.runner import environment, fit_from_runs, run
+
+
+def _ints(text: str) -> tuple[int, ...]:
+    return tuple(sorted({int(x) for x in text.split(",")}))
+
+
+def _floats(text: str) -> tuple[float, ...]:
+    return tuple(sorted({float(x) for x in text.split(",")}))
+
+
+def _progress(name: str, done: int, total: int) -> None:
+    end = "\n" if done == total else ""
+    print(f"\r{name}: {done}/{total}", end=end, file=sys.stderr, flush=True)
+
+
+def _items(args: argparse.Namespace, split: str, limit: int) -> tuple[list, dict[str, Any]]:
+    items = load(args.dataset, split=split, limit=limit, seed=args.seed)
+    data = {"dataset": args.dataset, "split": split, "limit": limit, "seed": args.seed}
+    return items, data
+
+
+def _model(args: argparse.Namespace) -> VLLMModel:
+    # The API key comes from RBS_API_KEY only: result files record the command line.
+    return VLLMModel(args.base_url, args.model, think=args.think, force=args.force)
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    model = _model(args)
+    env = environment(model, args.hardware)
+
+    def sweep(policies: list[Policy], items: list, data: dict[str, Any], out: Path) -> list[Path]:
+        return [run(p, model, items, out, data, env, args.concurrency, _progress) for p in policies]
+
+    fixed: list[Policy] = [FixedPolicy(b) for b in args.levels]
+    items, data = _items(args, "train", args.calibrate)
+    estimator = fit_from_runs(sweep(fixed, items, data, args.out / "calibration"), items)
+    estimator.save(args.out / "calibration" / "estimator.json")
+
+    items, data = _items(args, "test", args.limit)
+    policies = [
+        *fixed,
+        *(EstimatedPolicy(estimator, price) for price in args.prices),
+        *(AdaptivePolicy(max(args.levels), k) for k in args.stable_k),
+        *(BanditPolicy(b, args.levels, estimator, seed=args.seed) for b in args.batch_budgets),
+        SelfRatedPolicy(model, args.levels),
+    ]
+    sweep(policies, items, data, args.out)
+    print(write_report(args.out).read_text(encoding="utf-8"))
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    model = _model(args)
+    estimator = BudgetEstimator.load(args.estimator) if args.estimator else None
+    if args.policy == "estimated" and estimator is None:
+        raise SystemExit("--policy estimated needs --estimator")
+    policy: Policy = {
+        "fixed": lambda: FixedPolicy(args.budget),
+        "estimated": lambda: EstimatedPolicy(estimator, args.price),
+        "self-rated": lambda: SelfRatedPolicy(model, args.levels),
+        "adaptive": lambda: AdaptivePolicy(args.budget, args.stable_k),
+        "bandit": lambda: BanditPolicy(args.budget, args.levels, estimator, seed=args.seed),
+    }[args.policy]()
+    items, data = _items(args, args.split, args.limit)
+    env = environment(model, args.hardware)
+    print(run(policy, model, items, args.out, data, env, args.concurrency, _progress))
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    print(write_report(args.run_dir).read_text(encoding="utf-8"))
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="rbs",
-        description="Per-request reasoning token budgets and an accuracy-versus-tokens report.",
+        prog="rbs", description="Decide the reasoning token budget per request, and measure it."
     )
     parser.add_argument("--version", action="version", version=f"rbs {__version__}")
-    parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    common = argparse.ArgumentParser(
+        add_help=False, formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    server = common.add_argument_group("server")
+    server.add_argument("--base-url", help="default: RBS_BASE_URL or http://127.0.0.1:8000/v1")
+    server.add_argument("--model", help="default: RBS_MODEL or the first model served")
+    server.add_argument("--think", choices=MODES, default="auto", help="how reasoning is marked")
+    server.add_argument("--force", choices=FORCE_MODES, default="followup",
+                        help="how an answer is requested after a cut")  # fmt: skip
+    server.add_argument("--concurrency", type=int, default=32, help="requests in flight")
+    server.add_argument("--hardware", help="recorded with results; default: from nvidia-smi")
+    common.add_argument("--dataset", choices=DATASETS, default="gsm8k")
+    common.add_argument("--seed", type=int, default=0)
+    common.add_argument("--levels", type=_ints, default=DEFAULT_LEVELS, metavar="N,N,...",
+                        help="budget levels in tokens")  # fmt: skip
+    common.add_argument("--out", type=Path, required=True, help="directory for result files")
+
+    p = sub.add_parser("compare", parents=[common], help="fixed sweep, every policy, and report")
+    p.add_argument("--limit", type=int, default=500, help="test questions")
+    p.add_argument("--calibrate", type=int, default=500, help="train questions for the estimator")
+    p.add_argument("--prices", type=_floats, default=(0.02, 0.05, 0.1), metavar="P,P,...")
+    p.add_argument("--stable-k", type=_ints, default=(2, 3, 5), metavar="K,K,...")
+    p.add_argument("--batch-budgets", type=_ints, default=(256, 512, 1024), metavar="N,N,...",
+                   help="bandit budgets, in mean tokens per request")  # fmt: skip
+    p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("run", parents=[common], help="run one policy")
+    p.add_argument("--policy", required=True,
+                   choices=("fixed", "estimated", "self-rated", "adaptive", "bandit"))  # fmt: skip
+    p.add_argument("--budget", type=int, default=1024,
+                   help="fixed and adaptive: the cap; bandit: mean tokens per request")  # fmt: skip
+    p.add_argument("--price", type=float, default=0.05,
+                   help="estimated: accuracy given up to save 1000 tokens")  # fmt: skip
+    p.add_argument("--stable-k", type=int, default=3)
+    p.add_argument("--estimator", type=Path, help="estimator.json written by compare")
+    p.add_argument("--split", choices=SPLITS, default="test")
+    p.add_argument("--limit", type=int, default=500)
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("report", help="write report.md and curve.png for a directory of runs")
+    p.add_argument("run_dir", type=Path)
+    p.set_defaults(func=cmd_report)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    if args.command is None:
-        parser.print_help()
-        return 0
+    args = build_parser().parse_args(argv)
+    args.func(args)
     return 0
 
 

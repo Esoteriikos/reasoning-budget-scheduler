@@ -123,6 +123,11 @@ class VLLMModel:
         r.raise_for_status()
         return r.json()["data"][0]["id"]
 
+    def server_version(self) -> str | None:
+        """The vLLM version, from the server root. None if the server does not say."""
+        r = self._client.get(f"{self.base_url.removesuffix('/v1')}/version")
+        return r.json().get("version") if r.is_success else None
+
     def _body(self, messages: list[dict[str, str]], max_tokens: int, **extra: Any) -> dict:
         return {
             "model": self.name,

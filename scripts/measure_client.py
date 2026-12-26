@@ -127,13 +127,14 @@ def seconds_each(call: Any, repeats: int) -> float:
 
 
 def plan_time(estimator: BudgetEstimator, batch: int) -> float:
-    policy = PlannedPolicy(512, estimator)
+    policy = PlannedPolicy(256, estimator)  # too small for all, so a price has to be found
     order = policy.begin([question(i) for i in range(batch)])
-    done = Generation("", "", 300, 0, 0, "cap")
+    done = Generation("", "", 128, 0, 0, "cap")
     waiting = iter(order)
 
     def one() -> None:
         policy.observe(policy.plan(next(waiting)), done, True)
+        assert policy.price > 0
 
     return seconds_each(one, 100)
 

@@ -41,6 +41,7 @@ class Request:
     """What a policy asks the model to do for one item.
 
     `new_stop` makes a fresh stop rule. Rules keep state, and a retried request starts over.
+    `server_cap` leaves the cap to vLLM, which closes the thinking block itself.
     `estimate` and `overhead_tokens` record how the cap was chosen and what choosing it cost.
     """
 
@@ -48,6 +49,7 @@ class Request:
     reasoning_cap: int
     answer_cap: int = 128
     new_stop: Callable[[], StopRule] | None = None
+    server_cap: bool = False
     estimate: float | None = None
     overhead_tokens: int = 0
 

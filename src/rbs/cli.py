@@ -24,6 +24,7 @@ from rbs.policies import (
     FixedPolicy,
     Policy,
     SelfRatedPolicy,
+    ServerBudgetPolicy,
 )
 from rbs.report import write_report
 from rbs.runner import environment, fit_from_runs, run
@@ -71,6 +72,7 @@ def cmd_compare(args: argparse.Namespace) -> None:
     items, data = _items(args, "test", args.limit)
     policies = [
         *fixed,
+        *(ServerBudgetPolicy(b) for b in args.levels if args.server_budgets),
         *(EstimatedPolicy(estimator, price) for price in args.prices),
         *(AdaptivePolicy(max(args.levels), k) for k in args.stable_k),
         *(PlannedPolicy(b, estimator) for b in args.batch_budgets),
@@ -83,12 +85,15 @@ def cmd_compare(args: argparse.Namespace) -> None:
 
 def cmd_run(args: argparse.Namespace) -> None:
     model = _model(args)
-    model.check_fits(args.budget if args.policy in {"fixed", "adaptive"} else max(args.levels))
+    model.check_fits(
+        args.budget if args.policy in {"fixed", "vllm", "adaptive"} else max(args.levels)
+    )
     estimator = BudgetEstimator.load(args.estimator) if args.estimator else None
     if args.policy in {"estimated", "planned"} and estimator is None:
         raise UsageError(f"--policy {args.policy} needs --estimator")
     policy: Policy = {
         "fixed": lambda: FixedPolicy(args.budget),
+        "vllm": lambda: ServerBudgetPolicy(args.budget),
         "estimated": lambda: EstimatedPolicy(estimator, args.price),
         "self-rated": lambda: SelfRatedPolicy(model, args.levels),
         "adaptive": lambda: AdaptivePolicy(args.budget, args.stable_k),
@@ -135,14 +140,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stable-k", type=_ints, default=(2, 3, 5), metavar="K,K,...")
     p.add_argument("--batch-budgets", type=_ints, default=(256, 512, 1024), metavar="N,N,...",
                    help="planned and bandit budgets, in mean tokens per request")  # fmt: skip
+    p.add_argument("--no-server-budgets", dest="server_budgets", action="store_false",
+                   help="skip vLLM's own budget, for a server without a parser")  # fmt: skip
     p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("run", parents=[common], help="run one policy")
     p.add_argument("--policy", required=True,
-                   choices=("fixed", "estimated", "self-rated", "adaptive",
+                   choices=("fixed", "vllm", "estimated", "self-rated", "adaptive",
                             "planned", "bandit"))  # fmt: skip
     p.add_argument("--budget", type=int, default=1024,
-                   help="fixed, adaptive: the cap; planned, bandit: mean per request")  # fmt: skip
+                   help="the cap; for planned and bandit, the mean per request")  # fmt: skip
     p.add_argument("--price", type=float, default=0.05,
                    help="estimated: accuracy given up to save 1000 tokens")  # fmt: skip
     p.add_argument("--stable-k", type=int, default=3)

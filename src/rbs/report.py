@@ -17,6 +17,7 @@ from rbs.runner import read_run
 
 RESAMPLES = 2000
 FAMILY_TITLES = {
+    "vllm": "Fixed, enforced by vLLM",
     "estimated": "Estimated from the question",
     "self-rated": "Rated by the model",
     "adaptive": "Stopped during reasoning",

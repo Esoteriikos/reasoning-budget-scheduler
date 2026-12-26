@@ -3,6 +3,7 @@ import json
 import pytest
 
 from rbs import cli
+from rbs.answers import last_number
 from rbs.runner import read_run
 from scripted import ScriptedModel
 from stub_server import StubServer
@@ -33,7 +34,8 @@ def server(tmp_path, monkeypatch):
             values = [w for w in messages[2]["content"].split() if w.lstrip("-").isdigit()]
             return "", f"Final answer: {values[-1] if values else 0}"
         it = items[messages[1]["content"]]
-        return " ".join(model._tokens(it)), f"Final answer: {it.gold}"
+        words = model._tokens(it)[: body.get("thinking_token_budget")]
+        return " ".join(words), f"Final answer: {last_number(' '.join(words)) or 0}"
 
     with StubServer(script, parser=True) as srv:
         yield srv
@@ -55,14 +57,9 @@ def test_compare_runs_everything_and_reports(server, tmp_path, capsys) -> None:
     assert cli.main([*args, *SMALL, "--prices", "0.1", "--stable-k", "3",
                      "--batch-budgets", "128"]) == 0  # fmt: skip
     names = {p.stem for p in out.glob("*.jsonl")}
-    fixed = {f"fixed-{b}" for b in (32, 64, 128, 256)}
-    assert names == fixed | {
-        "estimated-0.1",
-        "adaptive-k3",
-        "planned-128",
-        "bandit-128",
-        "self-rated",
-    }
+    fixed = {f"{kind}-{b}" for kind in ("fixed", "vllm") for b in (32, 64, 128, 256)}
+    others = {"estimated-0.1", "adaptive-k3", "planned-128", "bandit-128", "self-rated"}
+    assert names == fixed | others
     assert (out / "calibration" / "estimator.json").exists()
     report = capsys.readouterr().out
     assert "| adaptive-k3 |" in report and (out / "curve.png").exists()

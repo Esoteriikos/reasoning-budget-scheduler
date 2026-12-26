@@ -129,3 +129,23 @@ def test_self_rating_reads_a_digit_and_reports_its_cost() -> None:
     with StubServer(lambda _: ("", "I would say 4.")) as srv:
         rating = VLLMModel(base_url=srv.base_url).estimate_difficulty(ITEM)
     assert (rating.value, rating.tokens) == (4.0, 4)
+
+
+def test_vllm_enforces_the_budget_when_asked() -> None:
+    def server_side(body):
+        kept = THOUGHT.split()[: body["thinking_token_budget"]]
+        return " ".join([*kept, "Time", "is", "up."]), "Final answer: 18"
+
+    with StubServer(server_side, parser=True) as srv:
+        request = Request(ITEM, reasoning_cap=6, answer_cap=20, server_cap=True)
+        g = VLLMModel(base_url=srv.base_url).generate(request)
+        assert len(srv.requests) == 1  # no second request to get the answer
+        assert srv.requests[0]["thinking_token_budget"] == 6
+    assert (g.answer, g.stop_reason, g.forced) == ("18", "cap", False)
+    assert g.reasoning_tokens == 9  # the closing words cost tokens too
+
+
+def test_the_budget_field_is_only_sent_when_asked() -> None:
+    with StubServer(plain) as srv:
+        ask(srv)
+        assert "thinking_token_budget" not in srv.requests[0]

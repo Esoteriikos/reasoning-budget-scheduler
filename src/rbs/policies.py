@@ -64,6 +64,27 @@ class FixedPolicy(_Stateless):
 
 
 @dataclass
+class ServerBudgetPolicy(_Stateless):
+    """The second baseline: one cap for every request, enforced by vLLM's own budget.
+
+    vLLM forces the end of the thinking block at the cap, and the model goes on to the answer
+    in the same request. It needs a server started with a reasoning parser.
+    """
+
+    budget: int
+
+    @property
+    def name(self) -> str:
+        return f"vllm-{self.budget}"
+
+    def plan(self, item: Item) -> Request:
+        return Request(item=item, reasoning_cap=self.budget, server_cap=True)
+
+    def config(self) -> dict[str, Any]:
+        return {"policy": "vllm", "budget": self.budget}
+
+
+@dataclass
 class EstimatedPolicy(_Stateless):
     """Pick the level with the best predicted accuracy minus the price of its tokens.
 

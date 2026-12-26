@@ -34,6 +34,7 @@ THINK_CLOSE = "</think>"
 MODES = ("auto", "field", "tags", "plain")
 FORCE_MODES = ("followup", "continue")
 RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+CLOSING_ALLOWANCE = 64  # tokens vLLM may add to end a thinking block at its budget
 PROMPT_ALLOWANCE = 1024  # context reserved for the system prompt and question
 
 
@@ -263,7 +264,11 @@ class VLLMModel:
         n = _Counts()
         streamed.append(0)
         stop = request.new_stop() if request.new_stop else None
-        body = self._body(self._messages(request.item), request.reasoning_cap + request.answer_cap)
+        cap, extra = request.reasoning_cap, {}
+        if request.server_cap:
+            extra["thinking_token_budget"] = cap
+            cap += CLOSING_ALLOWANCE
+        body = self._body(self._messages(request.item), cap + request.answer_cap, **extra)
         stream = self._stream(body)
         finish = None
         try:
@@ -289,7 +294,7 @@ class VLLMModel:
                 n.reasoning = n.used
                 if finish:
                     continue
-                if n.used >= request.reasoning_cap:
+                if n.used >= cap:
                     n.stop_reason = "cap"
                     break
                 reason = stop(seg.reasoning, n.used) if stop else None
@@ -303,6 +308,8 @@ class VLLMModel:
                     )
         finally:
             stream.close()  # aborts the request on the server when leaving early
+        if request.server_cap and n.reasoning >= request.reasoning_cap:
+            n.stop_reason = "cap"
         return seg, n
 
     def _finish(self, request: Request, seg: _Segments, n: _Counts) -> Generation:

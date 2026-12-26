@@ -31,6 +31,9 @@ class ScriptedModel:
         self.base_tokens = base_tokens
         self.verify_steps = verify_steps
 
+    def config(self) -> dict:
+        return {}
+
     def solve_tokens(self, item: Item) -> int:
         """Reasoning tokens after which the gold value has been written."""
         return self.base_tokens + self.tokens_per_step * item.meta["steps"]
@@ -52,6 +55,7 @@ class ScriptedModel:
 
     def generate(self, request: Request) -> Generation:
         toks = self._tokens(request.item)
+        stop = request.new_stop() if request.new_stop else None
         n = 0
         stop_reason = "finished"
         for n in range(1, len(toks) + 1):
@@ -60,7 +64,7 @@ class ScriptedModel:
             if n >= request.reasoning_cap:
                 stop_reason = "cap"
                 break
-            reason = request.stop(" ".join(toks[:n]), n) if request.stop else None
+            reason = stop(" ".join(toks[:n]), n) if stop else None
             if reason:
                 stop_reason = reason
                 break

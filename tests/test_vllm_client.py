@@ -28,8 +28,9 @@ def parsed(body):
 
 
 def ask(srv, cap=100, stop=None, answer_cap=20, **kw):
-    model = VLLMModel(base_url=srv.base_url, model="x", **kw)
-    return model.generate(Request(item=ITEM, reasoning_cap=cap, answer_cap=answer_cap, stop=stop))
+    model = VLLMModel(base_url=srv.base_url, backoff=0.001, **kw)
+    new_stop = (lambda: stop) if stop else None
+    return model.generate(Request(ITEM, cap, answer_cap, new_stop))
 
 
 def test_uses_the_first_served_model_when_none_is_named(monkeypatch) -> None:
@@ -116,15 +117,15 @@ def test_long_answer_segment_without_an_answer_is_forced() -> None:
     assert g.answer_tokens == 5 + 3
 
 
-def test_retries_a_busy_server_but_not_a_bad_request() -> None:
+def test_retries_a_busy_server_a_limited_number_of_times() -> None:
     with StubServer(plain, fail_first=1) as srv:
         assert ask(srv).answer == "18"
         assert len(srv.requests) == 2
     with StubServer(plain, fail_first=5) as srv, pytest.raises(httpx.HTTPStatusError):
-        ask(srv, max_retries=2)
+        ask(srv, max_tries=2)
 
 
 def test_self_rating_reads_a_digit_and_reports_its_cost() -> None:
     with StubServer(lambda _: ("", "I would say 4.")) as srv:
-        rating = VLLMModel(base_url=srv.base_url, model="x").estimate_difficulty(ITEM)
+        rating = VLLMModel(base_url=srv.base_url).estimate_difficulty(ITEM)
     assert (rating.value, rating.tokens) == (4.0, 4)

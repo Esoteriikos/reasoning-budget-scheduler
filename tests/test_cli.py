@@ -62,10 +62,10 @@ def test_compare_runs_everything_and_reports(server, tmp_path, capsys) -> None:
     assert "| adaptive-k3 |" in report and (out / "curve.png").exists()
 
 
-def test_estimated_without_an_estimator_is_refused(server, tmp_path) -> None:
+def test_estimated_without_an_estimator_is_refused(server, tmp_path, capsys) -> None:
     args = ["run", "--policy", "estimated", "--base-url", server.base_url]
-    with pytest.raises(SystemExit, match="needs --estimator"):
-        cli.main([*args, "--out", str(tmp_path)])
+    assert cli.main([*args, "--out", str(tmp_path)]) == 2
+    assert "needs --estimator" in capsys.readouterr().err
 
 
 def test_there_is_no_flag_for_the_api_key(capsys) -> None:

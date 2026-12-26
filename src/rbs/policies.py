@@ -22,6 +22,8 @@ DEFAULT_LEVELS = (128, 256, 512, 1024, 2048, 4096)
 
 
 class Policy(Protocol):
+    learns: bool  # whether earlier results change later plans
+
     @property
     def name(self) -> str: ...
 
@@ -35,6 +37,8 @@ class Policy(Protocol):
 
 
 class _Stateless:
+    learns = False
+
     def begin(self, items: list[Item]) -> None:
         pass
 
@@ -125,7 +129,11 @@ class AdaptivePolicy(_Stateless):
         return f"adaptive-k{self.stable_k}"
 
     def plan(self, item: Item) -> Request:
-        return Request(item=item, reasoning_cap=self.cap, stop=EarlyStop(stable_k=self.stable_k))
+        return Request(
+            item=item,
+            reasoning_cap=self.cap,
+            new_stop=lambda: EarlyStop(stable_k=self.stable_k),
+        )
 
     def config(self) -> dict[str, Any]:
         return {"policy": "adaptive", "cap": self.cap, "stable_k": self.stable_k}
@@ -147,6 +155,8 @@ class BanditPolicy:
     Tokens of requests in flight are reserved, so concurrent requests cannot each spend the
     same remainder. Once the budget is gone, items get the smallest level.
     """
+
+    learns = True
 
     tokens_per_item: int
     levels: tuple[int, ...] = DEFAULT_LEVELS

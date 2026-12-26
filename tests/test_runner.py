@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from rbs.core import UsageError
 from rbs.policies import AdaptivePolicy, BanditPolicy, FixedPolicy
 from rbs.runner import environment, read_run, run
 from scripted import ScriptedModel
@@ -34,23 +35,15 @@ def test_writes_a_header_and_one_line_per_item_in_order(tmp_path) -> None:
     assert all(r["correct"] == (r["answer"] == r["gold"]) for r in records)
 
 
-def test_a_finished_run_is_kept_and_a_changed_one_is_redone(tmp_path) -> None:
+def test_a_finished_run_is_kept_and_never_replaced_by_another(tmp_path) -> None:
     model = Counting()
-    go(FixedPolicy(100), model, tmp_path)
+    path = go(FixedPolicy(100), model, tmp_path)
+    before = path.read_bytes()
     go(FixedPolicy(100), model, tmp_path)
     assert model.calls == 30
-    go(FixedPolicy(100), model, tmp_path, n=20)
-    assert model.calls == 50
-
-
-def test_a_failed_run_leaves_no_result_file(tmp_path) -> None:
-    class Broken(ScriptedModel):
-        def generate(self, request):
-            raise RuntimeError("server went away")
-
-    with pytest.raises(RuntimeError, match="went away"):
-        go(FixedPolicy(100), Broken(), tmp_path)
-    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(UsageError, match="other settings"):
+        go(FixedPolicy(100), model, tmp_path, n=20)
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("policy", [AdaptivePolicy(4096), BanditPolicy(150, (32, 64, 128, 256))])

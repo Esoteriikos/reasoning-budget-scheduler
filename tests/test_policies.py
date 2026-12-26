@@ -89,7 +89,8 @@ def test_adaptive_saves_the_checking_steps_without_changing_the_answers() -> Non
 def test_adaptive_requests_do_not_share_stop_state() -> None:
     policy = AdaptivePolicy()
     item = word_problems(1)[0]
-    assert policy.plan(item).stop is not policy.plan(item).stop
+    request = policy.plan(item)
+    assert request.new_stop() is not request.new_stop()
 
 
 def test_bandit_stays_within_its_total_and_uses_most_of_it() -> None:

@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 
+from rbs.core import UsageError
 from rbs.runner import read_run
 
 RESAMPLES = 2000
@@ -64,10 +65,10 @@ def summarize(paths: list[Path], seed: int = 0) -> tuple[list[Row], list[dict[st
     ids = [r["item"] for r in runs[0][1]]
     for path, (head, records) in zip(paths, runs, strict=True):
         if [r["item"] for r in records] != ids or head["model"] != heads[0]["model"]:
-            raise ValueError(f"{path} covers different items or another model than {paths[0]}")
+            raise UsageError(f"{path} covers different items or another model than {paths[0]}")
     fixed = [i for i, h in enumerate(heads) if h["config"]["policy"] == "fixed"]
     if not fixed:
-        raise ValueError("a report needs at least one fixed-budget run as the baseline")
+        raise UsageError("a report needs at least one fixed-budget run as the baseline")
     fixed.sort(key=lambda i: heads[i]["config"]["budget"])
 
     correct = np.array([[r["correct"] for r in recs] for _, recs in runs], dtype=float)
@@ -223,7 +224,7 @@ def write_report(run_dir: Path) -> Path:
     """Write `report.md` and `curve.png` for the runs in a directory."""
     paths = sorted(run_dir.glob("*.jsonl"))
     if not paths:
-        raise ValueError(f"no runs in {run_dir}")
+        raise UsageError(f"no runs in {run_dir}")
     rows, heads = summarize(paths)
     head = heads[0]
     title = f"{head['model']} on {head['data']['dataset']}, {head['n']} questions"

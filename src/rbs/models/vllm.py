@@ -8,12 +8,16 @@ The reasoning segment is found in one of three ways:
 
 When the reasoning cap is reached or a stop rule fires, the stream is closed, which makes
 vLLM abort the request. A short second request then asks for the answer.
+
+A stream that ends without a finish reason was cut by the server or a proxy. It is retried,
+never read as a finished answer.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import random
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -22,13 +26,15 @@ from typing import Any
 import httpx
 
 from rbs.answers import extract_answer, has_answer, split_marker
-from rbs.core import ANSWER_MARKER, Generation, Item, Rating, Request
+from rbs.core import ANSWER_MARKER, Generation, Item, Rating, Request, UsageError
 from rbs.prompts import FORCE_ANSWER, SELF_ESTIMATE, system_prompt
 
 THINK_OPEN = "<think>"
 THINK_CLOSE = "</think>"
 MODES = ("auto", "field", "tags", "plain")
 FORCE_MODES = ("followup", "continue")
+RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+PROMPT_ALLOWANCE = 1024  # context reserved for the system prompt and question
 
 
 @dataclass
@@ -38,6 +44,15 @@ class _Chunk:
     finish: str | None = None
     completion_tokens: int | None = None
     prompt_tokens: int | None = None
+
+
+@dataclass
+class _Counts:
+    used: int = 0
+    reasoning: int = 0
+    prompt: int = 0
+    stop_reason: str = "eos"
+    truncated: bool = False
 
 
 class _Segments:
@@ -96,7 +111,8 @@ class VLLMModel:
         force: str = "followup",
         temperature: float = 0.0,
         timeout: float = 600.0,
-        max_retries: int = 3,
+        max_tries: int = 6,
+        backoff: float = 0.5,
     ) -> None:
         if think not in MODES:
             raise ValueError(f"think must be one of {MODES}")
@@ -108,20 +124,38 @@ class VLLMModel:
         self.think = think
         self.force = force
         self.temperature = temperature
-        self.max_retries = max_retries
+        self.max_tries = max_tries
+        self.backoff = backoff
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=30.0),
             verify=self.base_url.startswith("https"),  # loading certificates is slow
             headers={"Authorization": f"Bearer {key}"} if key else {},
         )
-        self.name = model or os.environ.get("RBS_MODEL") or self._first_model()
+        served = self._served_models()
+        self.name = model or os.environ.get("RBS_MODEL") or next(iter(served))
+        if self.name not in served:
+            raise UsageError(f"the server has no model {self.name!r}, only {', '.join(served)}")
+        self.context: int | None = served[self.name]
+
+    def config(self) -> dict[str, Any]:
+        return {"think": self.think, "force": self.force, "temperature": self.temperature}
+
+    def check_fits(self, cap: int, answer_cap: int = 128) -> None:
+        """Refuse a cap the server's context cannot hold, before any request is sent."""
+        need = PROMPT_ALLOWANCE + cap + 2 * answer_cap
+        if self.context is not None and need > self.context:
+            raise UsageError(
+                f"a reasoning cap of {cap} needs {need} tokens of context, but the server has "
+                f"{self.context}. Raise --max-model-len on the server or lower the cap."
+            )
 
     # --- transport ------------------------------------------------------------------------
 
-    def _first_model(self) -> str:
+    def _served_models(self) -> dict[str, int | None]:
+        """Model names the server offers, with their context length."""
         r = self._client.get(f"{self.base_url}/models")
-        r.raise_for_status()
-        return r.json()["data"][0]["id"]
+        self._check(r)
+        return {m["id"]: m.get("max_model_len") for m in r.json()["data"]}
 
     def server_version(self) -> str | None:
         """The vLLM version, from the server root. None if the server does not say."""
@@ -138,15 +172,16 @@ class VLLMModel:
         }
 
     def _retry(self, call: Any) -> Any:
-        """Retry on connection errors and 5xx. A 4xx is a bad request and raises at once."""
-        for attempt in range(1, self.max_retries + 1):
+        """Call until it works, waiting twice as long each time. Bad requests are not retried."""
+        for attempt in range(self.max_tries):
             try:
                 return call()
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
-                bad_request = isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500
-                if bad_request or attempt == self.max_retries:
+                status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+                if status not in {None, *RETRY_STATUS} or attempt == self.max_tries - 1:
                     raise
-                time.sleep(0.5 * attempt)
+                # The jitter keeps requests that failed together from returning together.
+                time.sleep(self.backoff * 2**attempt * random.uniform(0.5, 1.0))
 
     def _check(self, r: httpx.Response) -> None:
         if r.status_code >= 400:
@@ -214,60 +249,74 @@ class VLLMModel:
 
     def generate(self, request: Request) -> Generation:
         t0 = time.perf_counter()
-        gen = self._retry(lambda: self._generate(request))
+        streamed: list[int] = []  # tokens of each attempt, including ones that broke off
+        out = self._retry(lambda: self._reason(request, streamed))
+        gen = self._finish(request, *out)
         gen.latency_s = time.perf_counter() - t0
+        gen.retries = len(streamed) - 1
+        gen.wasted_tokens = sum(streamed[:-1])
         return gen
 
-    def _generate(self, request: Request) -> Generation:
-        item = request.item
-        numeric = item.meta.get("answer_format") != "latex"
+    def _reason(self, request: Request, streamed: list[int]) -> tuple[_Segments, _Counts]:
+        """Stream one attempt until it finishes, reaches a cap, or a stop rule fires."""
         seg = _Segments(self.think)
-        used = 0
-        reasoning_tokens = 0
-        prompt_tokens = 0
-        stop_reason = "eos"
-        truncated = False
-
-        body = self._body(self._messages(item), request.reasoning_cap + request.answer_cap)
+        n = _Counts()
+        streamed.append(0)
+        stop = request.new_stop() if request.new_stop else None
+        body = self._body(self._messages(request.item), request.reasoning_cap + request.answer_cap)
         stream = self._stream(body)
+        finish = None
         try:
             for chunk in stream:
                 if chunk.completion_tokens is not None:
-                    used = chunk.completion_tokens
+                    n.used = chunk.completion_tokens
                 elif chunk.reasoning or chunk.content:
-                    used += 1
-                prompt_tokens = chunk.prompt_tokens or prompt_tokens
+                    n.used += 1
+                streamed[-1] = n.used
+                n.prompt = chunk.prompt_tokens or n.prompt
+                finish = chunk.finish or finish
                 was_in_answer = seg.in_answer
                 seg.feed(chunk)
                 if seg.in_answer:
                     if not was_in_answer:
-                        stop_reason = "finished"
-                        # In field mode this chunk is already answer text.
-                        reasoning_tokens = max(reasoning_tokens, used - 1)
-                    if used - reasoning_tokens >= request.answer_cap or chunk.finish == "length":
-                        truncated = True
+                        n.stop_reason = "finished"
+                        # The chunk that opens the answer already holds answer text.
+                        n.reasoning = max(n.reasoning, n.used - 1)
+                    if n.used - n.reasoning >= request.answer_cap or finish == "length":
+                        n.truncated = True
                         break
                     continue
-                reasoning_tokens = used
-                if chunk.finish:
+                n.reasoning = n.used
+                if finish:
                     continue
-                if used >= request.reasoning_cap:
-                    stop_reason = "cap"
+                if n.used >= request.reasoning_cap:
+                    n.stop_reason = "cap"
                     break
-                reason = request.stop(seg.reasoning, used) if request.stop else None
+                reason = stop(seg.reasoning, n.used) if stop else None
                 if reason:
-                    stop_reason = reason
+                    n.stop_reason = reason
                     break
+            else:
+                if finish not in {"stop", "length"}:
+                    raise httpx.RemoteProtocolError(
+                        f"stream ended after {n.used} tokens with finish reason {finish}"
+                    )
         finally:
             stream.close()  # aborts the request on the server when leaving early
+        return seg, n
 
+    def _finish(self, request: Request, seg: _Segments, n: _Counts) -> Generation:
+        """Read the answer, asking for it in a second request if the first gave none."""
+        item = request.item
+        numeric = item.meta.get("answer_format") != "latex"
         answer_text = seg.answer
-        answer_tokens = used - reasoning_tokens
-        if stop_reason == "eos" and seg.mode == "plain" and has_answer(seg.reasoning, numeric):
+        answer_tokens = n.used - n.reasoning
+        prompt_tokens = n.prompt
+        if n.stop_reason == "eos" and seg.mode == "plain" and has_answer(seg.reasoning, numeric):
             answer_text = seg.reasoning  # ended without the marker; read the answer from the text
             forced = False
         elif seg.in_answer:
-            forced = truncated and not has_answer(seg.answer, numeric=False)
+            forced = n.truncated and not has_answer(seg.answer, numeric=False)
         else:
             forced = True
         if forced:
@@ -280,10 +329,10 @@ class VLLMModel:
         return Generation(
             reasoning=seg.reasoning,
             answer=extract_answer(answer_text, numeric),
-            reasoning_tokens=reasoning_tokens,
+            reasoning_tokens=n.reasoning,
             answer_tokens=answer_tokens,
             prompt_tokens=prompt_tokens,
-            stop_reason=stop_reason,
+            stop_reason=n.stop_reason,
             forced=forced,
         )
 

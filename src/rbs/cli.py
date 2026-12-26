@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import argparse
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from rbs import __version__
+from rbs.core import UsageError
 from rbs.datasets import DATASETS, SPLITS, load
 from rbs.estimator import BudgetEstimator
 from rbs.models import VLLMModel
@@ -50,7 +54,10 @@ def _model(args: argparse.Namespace) -> VLLMModel:
 
 
 def cmd_compare(args: argparse.Namespace) -> None:
+    if find_spec("torch") is None:  # say so now, not after an hour of calibration
+        raise UsageError("compare fits an estimator, which needs torch: uv sync --extra fit")
     model = _model(args)
+    model.check_fits(max(args.levels))
     env = environment(model, args.hardware)
 
     def sweep(policies: list[Policy], items: list, data: dict[str, Any], out: Path) -> list[Path]:
@@ -75,9 +82,10 @@ def cmd_compare(args: argparse.Namespace) -> None:
 
 def cmd_run(args: argparse.Namespace) -> None:
     model = _model(args)
+    model.check_fits(args.budget if args.policy in {"fixed", "adaptive"} else max(args.levels))
     estimator = BudgetEstimator.load(args.estimator) if args.estimator else None
     if args.policy == "estimated" and estimator is None:
-        raise SystemExit("--policy estimated needs --estimator")
+        raise UsageError("--policy estimated needs --estimator")
     policy: Policy = {
         "fixed": lambda: FixedPolicy(args.budget),
         "estimated": lambda: EstimatedPolicy(estimator, args.price),
@@ -148,7 +156,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except UsageError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except httpx.HTTPError as e:
+        print(
+            f"\nerror: the vLLM server failed: {e}\n"
+            "Results so far are kept. Run the same command again to continue.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

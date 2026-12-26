@@ -14,6 +14,7 @@ Every run that needs a GPU, in order. Each step says what it fills in the README
 | 4. MATH-500 comparison | 20 million | 2 h 45 min |
 | 5. Replayed ablations | none | 5 min |
 | 6. Stop rules one by one | 15 million | 2 h |
+| 7. Server restart | 230 thousand | 10 min, mostly starting the server |
 
 ## Setup
 
@@ -102,8 +103,18 @@ uv run rbs ablate-stops --dataset math500 --limit 350 --out results/math500
 
 **Fills:** README table "Stop rules", all rows, from `results/*/stops/report.md`. The row "all three" is `adaptive-k3` there.
 
+## 7. Server restart
+
+```bash
+uv run rbs run --policy fixed --budget 1024 --limit 200 --out results/restart
+```
+
+When the progress shows about half of the questions, stop vLLM with Ctrl+C. After 8 to 16 seconds the command should end with "the vLLM server failed" and exit code 1. Start vLLM again and repeat the command. It should ask only the remaining questions and leave 201 lines in `results/restart/fixed-1024.jsonl`, one of them the header.
+
+**Fills:** no README row. Add the outcome under "What happens when things fail" in `docs/writeup.md`.
+
 ## After the runs
 
-1. Commit `results/` with the JSONL files, except `results/smoke` and `results/force-*`.
+1. Commit `results/` with the JSONL files, except `results/smoke`, `results/force-*` and `results/restart`.
 2. Put every row, including those where a policy loses, in "Results so far" and "Where it loses" in `docs/writeup.md`.
 3. Fill the README tables.

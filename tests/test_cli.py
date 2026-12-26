@@ -64,6 +64,25 @@ def test_compare_runs_everything_and_reports(server, tmp_path, capsys) -> None:
     report = capsys.readouterr().out
     assert "| adaptive-k3 |" in report and (out / "curve.png").exists()
 
+    assert cli.main(["ablate", str(out), "--prices", "0.1", "--batch-budgets", "128"]) == 0
+    report = capsys.readouterr().out
+    assert "| planned-128, planned once |" in report
+    # The stub always answers alike, so live runs must match their replays exactly.
+    assert "| estimated-0.1 | 100.0 | +0.0 |" in report
+
+    args[0] = "ablate-stops"
+    args[args.index("--calibrate") : args.index("--calibrate") + 2] = []
+    assert cli.main([*args, *SMALL]) == 0
+    report = capsys.readouterr().out
+    for name in ("fixed-256", "adaptive-answered", "adaptive-stable-k3", "adaptive-loop"):
+        assert f"| {name} |" in report
+
+
+@pytest.mark.parametrize("command", [["ablate"], ["ablate-stops", "--out"]])
+def test_ablations_say_what_to_run_first(command, tmp_path, capsys) -> None:
+    assert cli.main([*command, str(tmp_path)]) == 2
+    assert "Run rbs compare first" in capsys.readouterr().err
+
 
 def test_estimated_without_an_estimator_is_refused(server, tmp_path, capsys) -> None:
     args = ["run", "--policy", "estimated", "--base-url", server.base_url]

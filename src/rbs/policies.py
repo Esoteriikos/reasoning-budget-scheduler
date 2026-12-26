@@ -14,7 +14,7 @@ import numpy as np
 from rbs.core import Generation, Item, Request
 from rbs.estimator import BudgetEstimator
 from rbs.models import Model
-from rbs.stopping import EarlyStop
+from rbs.stopping import SIGNALS, EarlyStop
 
 DEFAULT_LEVELS = (128, 256, 512, 1024, 2048, 4096)
 
@@ -144,17 +144,25 @@ class AdaptivePolicy(_Stateless):
 
     cap: int = 4096
     stable_k: int = 3
+    signals: tuple[str, ...] = SIGNALS
 
     @property
     def name(self) -> str:
-        return f"adaptive-k{self.stable_k}"
+        k = f"k{self.stable_k}" if "stable" in self.signals else ""
+        only = "+".join(self.signals) if self.signals != SIGNALS else ""
+        return "-".join(filter(None, ["adaptive", only, k]))
 
     def plan(self, item: Item) -> Request:
         return Request(
             item=item,
             reasoning_cap=self.cap,
-            new_stop=lambda: EarlyStop(stable_k=self.stable_k),
+            new_stop=lambda: EarlyStop(self.stable_k, self.signals),
         )
 
     def config(self) -> dict[str, Any]:
-        return {"policy": "adaptive", "cap": self.cap, "stable_k": self.stable_k}
+        return {
+            "policy": "adaptive",
+            "cap": self.cap,
+            "stable_k": self.stable_k,
+            "signals": list(self.signals),
+        }

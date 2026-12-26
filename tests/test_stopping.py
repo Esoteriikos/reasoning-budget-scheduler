@@ -1,4 +1,6 @@
-from rbs.stopping import EarlyStop, is_looping, is_stable, stated_values
+import pytest
+
+from rbs.stopping import SIGNALS, EarlyStop, is_looping, is_stable, stated_values
 
 
 def test_stated_values_are_results_not_operands() -> None:
@@ -50,6 +52,8 @@ def test_early_stop_waits_and_checks_at_intervals() -> None:
     assert rule(done, 43) == "answered"  # chunks can jump past the exact count
 
 
-def test_signals_can_be_turned_off() -> None:
-    rule = EarlyStop(stable_k=0, on_answer=False, on_loop=False)
-    assert rule("a = 5 b = 5 c = 5 \\boxed{5} " + "wait " * 40, 99) is None
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_each_signal_works_alone(signal) -> None:
+    text = "a = 5 b = 5 c = 5 \\boxed{5} " + "wait " * 40  # all three apply
+    assert EarlyStop(signals=(signal,))(text, 99) == signal
+    assert EarlyStop(signals=())(text, 99) is None

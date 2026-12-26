@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from rbs import __version__
+from rbs.ablate import write_ablation
 from rbs.batch import BanditPolicy, PlannedPolicy
 from rbs.core import UsageError
 from rbs.datasets import DATASETS, SPLITS, load
@@ -27,7 +28,8 @@ from rbs.policies import (
     ServerBudgetPolicy,
 )
 from rbs.report import write_report
-from rbs.runner import environment, fit_from_runs, run
+from rbs.runner import environment, fit_from_runs, read_run, run
+from rbs.stopping import SIGNALS
 
 
 def _ints(text: str) -> tuple[int, ...]:
@@ -105,6 +107,31 @@ def cmd_run(args: argparse.Namespace) -> None:
     print(run(policy, model, items, args.out, data, env, args.concurrency, _progress))
 
 
+def cmd_ablate(args: argparse.Namespace) -> None:
+    fixed = sorted(args.run_dir.glob("fixed-*.jsonl"))
+    if not fixed:
+        raise UsageError(f"no fixed-budget runs in {args.run_dir}. Run rbs compare first.")
+    data = read_run(fixed[0])[0]["data"]
+    items = load(data["dataset"], split=data["split"], limit=data["limit"], seed=data["seed"])
+    out = write_ablation(args.run_dir, items, args.prices, args.batch_budgets, args.concurrency)
+    print(out.read_text(encoding="utf-8"))
+
+
+def cmd_ablate_stops(args: argparse.Namespace) -> None:
+    if not any(args.out.glob("fixed-*.jsonl")):
+        raise UsageError(f"no fixed-budget runs in {args.out}. Run rbs compare first.")
+    model = _model(args)
+    cap = max(args.levels)
+    model.check_fits(cap)
+    env = environment(model, args.hardware)
+    items, data = _items(args, "test", args.limit)
+    out = args.out / "stops"
+    for signals in (*((s,) for s in SIGNALS), SIGNALS):
+        policy = AdaptivePolicy(cap, args.stable_k, signals)
+        run(policy, model, items, out, data, env, args.concurrency, _progress)
+    print(write_report(out, baseline_dir=args.out).read_text(encoding="utf-8"))
+
+
 def cmd_report(args: argparse.Namespace) -> None:
     print(write_report(args.run_dir).read_text(encoding="utf-8"))
 
@@ -157,6 +184,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--split", choices=SPLITS, default="test")
     p.add_argument("--limit", type=int, default=500)
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("ablate", help="what each part of choosing levels is worth, no server")
+    p.add_argument("run_dir", type=Path, help="the --out directory of a finished compare")
+    p.add_argument("--prices", type=_floats, default=(0.02, 0.05, 0.1), metavar="P,P,...")
+    p.add_argument("--batch-budgets", type=_ints, default=(256, 512, 1024), metavar="N,N,...")
+    p.add_argument("--concurrency", type=int, default=32, help="requests in flight")
+    p.set_defaults(func=cmd_ablate)
+
+    p = sub.add_parser("ablate-stops", parents=[common], help="run each stop rule on its own")
+    p.add_argument("--limit", type=int, default=500, help="test questions, as for compare")
+    p.add_argument("--stable-k", type=int, default=3)
+    p.set_defaults(func=cmd_ablate_stops)
 
     p = sub.add_parser("report", help="write report.md and curve.png for a directory of runs")
     p.add_argument("run_dir", type=Path)

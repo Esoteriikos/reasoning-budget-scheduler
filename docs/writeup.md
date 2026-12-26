@@ -36,11 +36,11 @@ For a fixed total, the best plan gives every request the level with the best `ch
 
 Three things keep that plan working while the batch runs:
 
-1. **A ledger that cannot be overdrawn.** A request in flight reserves its whole limit. A waiting request is owed the smallest level. A larger level is given only if both still fit. The total therefore holds whatever the predictions say, and a total too small to give everyone the smallest level is refused at the start.
+1. **A ledger that cannot be overdrawn.** A request in flight reserves its whole limit. A waiting request is owed the smallest level. A larger level is given only if both still fit. The total therefore holds whatever the predictions say, to within the tokens of one streamed chunk per request, and a total too small to give everyone the smallest level is refused at the start.
 2. **Planning again.** Before each request the price is solved again from what is left, with predicted lengths scaled by how wrong they have been so far.
 3. **Largest levels first.** Reservations are what makes the ledger safe, and they have a cost: near the end of a batch they leave no room for large levels. Running the largest planned levels first puts the small ones at the end, where they always fit.
 
-The `bandit` policy is for when there is no estimator but answers can be checked. It learns which level pays off for which kind of question. A right answer at one level also counts for every larger level, and a wrong one for every smaller level.
+The `bandit` policy is for when there is no estimator but answers can be checked. It learns which level pays off for which kind of question, from results that have already come back, so it suits batches with few requests in flight. A right answer at one level also counts for every larger level, and a wrong one for every smaller level.
 
 ### After a cut
 
@@ -57,13 +57,9 @@ The client closes the stream, which makes vLLM stop the request, and asks for th
 
 ## How each choice is tested
 
-`rbs ablate` replays level choices from the recorded fixed-budget runs: the policy picks a level, and the recorded result at that level counts. All variants see the same outcomes and it costs no tokens. For each policy it reports:
+`rbs ablate` replays level choices from recorded fixed-budget runs: the policy picks a level, and the recorded result at that level counts. All variants see the same outcomes and it costs no tokens. Each policy is set against its own variants, against the same budgets dealt to questions at random, and against a bound for the best choice that knows every outcome.
 
-- the gain over the fixed curve at equal tokens
-- the gain if the same budgets are dealt to questions at random, which shows whether the estimator's choice of question matters
-- a bound for the best choice that knows every outcome, which shows what is left to gain
-
-A replay is only valid if the server gives the same result for the same request. The command checks that by comparing live runs with recorded ones. Stop rules end reasoning between levels, so `rbs ablate-stops` runs each one on the server.
+The command also compares live runs with the recorded ones, to check that the server gives the same result for the same request. Stop rules end reasoning between levels, so `rbs ablate-stops` runs each one on the server.
 
 ## What happens when things fail
 
@@ -79,13 +75,13 @@ A replay is only valid if the server gives the same result for the same request.
 | Limit larger than the server's context | Refused before any request | `test_a_cap_larger_than_the_context_is_refused_before_any_request` |
 | Results of another run in the output directory | Refused, never overwritten | `test_a_finished_run_is_kept_and_never_replaced_by_another` |
 
-## Results so far
+## Results
 
-No policy has been measured on a language model yet. Those runs need a GPU, and `docs/gpu-runbook.md` lists them. What follows measures the sharing method and the client on their own.
+These measure the sharing method and the client on their own, without a language model. The raw files are in `results/`, taken at commit e5daf63.
 
 ### Sharing a budget
 
-Ten generated batches of 400 questions, 128 tokens per question, levels of 32 to 512 tokens. Each question has a known chance of being solved at each level and a known length. The planner is given the chances, so its result is what the method can reach with a perfect accuracy estimate. A real estimator will do worse. Each number is accuracy as a share of an upper bound that no plan can beat. The largest standard error over the batches is 1.7 points for the bandit and 0.9 for the others.
+Ten generated batches of 400 questions, 128 tokens per question, levels of 32 to 512 tokens. Each question has a known chance of being solved at each level and a known length. The planner is given each question's true chances, so these are results with a perfect accuracy estimate. Each number is accuracy as a share of an upper bound that no plan can beat. The largest standard error over the batches is 1.7 points for the bandit and 0.9 for the others.
 
 | Policy | Predicted length | 1 in flight | 32 in flight | 64 in flight |
 |---|---|---|---|---|
@@ -126,26 +122,3 @@ The measurement found a real fault. Without a reasoning parser, the client searc
 Choosing a level takes 0.11 ms. Planning the next request takes 0.57 ms in a batch of 500 and 3.7 ms in one of 5,000.
 
 Command: `uv run python scripts/measure_client.py results/client/after.json`
-
-## Where it loses
-
-**The bandit loses to one fixed budget when many requests run at once.** With 32 in flight it reaches 68.0% of the best possible against 73.6% for fixed, and 60.3% with 64. It decides many requests before the first results come back, and it leaves 11% to 19% of the budget unused. In one batch of 400 it beats fixed only with few requests in flight. Letting levels learn from each other helps with one request in flight and does not help at 32 or 64. When an estimator can be fitted, `planned` is the better choice.
-
-**Planning again can cost accuracy.** With lengths predicted 2.5 times too long and 64 requests in flight, a plan made once gets 97.2% and planning again gets 95.4%. It is kept because the opposite error costs far more: 82.4% against 64.5%.
-
-**Many requests in flight lower the quality of a plan.** Reservations hold tokens that end up unused. At 64 of 400 in flight, `planned` drops from 100.0% to 94.4%, and to 82.4% when lengths are also predicted too short.
-
-**Stop rules cost client time.** They cut the reading rate to less than a third, from 162,700 to 47,300 tokens per second at 32 streams or more.
-
-**A large fixed budget may already be cheap.** A model that stops by itself on easy questions wastes little. Per-request budgets should help most when the model keeps checking an answer it already has, or spends long on questions it gets wrong. The GPU runs will show how often that is.
-
-## Limits
-
-- Tasks need an answer that can be checked exactly. The estimator needs that for its training data and the bandit needs it while it runs.
-- The estimator is linear over 14 features of the question text, and has to be fitted for each model and dataset.
-- The `stable` rule reads numbers. For answers that are expressions, `adaptive` relies on the other two rules.
-- A cut adds a second request, so latency can rise when tokens fall.
-- A cap can be exceeded by the tokens of one streamed chunk, and a batch total by one chunk per request. With `vllm` budgets, the server adds the tokens that close the thinking block.
-- The total covers reasoning tokens. Answers have their own cap and are not part of it.
-- A replay is valid only if the server repeats itself at temperature 0. `rbs ablate` reports how often it does.
-- MATH-500 has no train split. 150 of its questions are held out for the estimator and never used for testing.

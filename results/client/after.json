@@ -1,0 +1,79 @@
+{
+ "machine": {
+  "processor": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+  "cores": 4,
+  "os": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+  "python": "3.13.18"
+ },
+ "commit": "e5daf63",
+ "command": "uv run python scripts/measure_client.py",
+ "estimate_level_us": 110.0,
+ "plan_ms": {
+  "500": 0.57,
+  "5000": 3.7
+ },
+ "stop_check_us": 105.8,
+ "stream_tokens": 2048,
+ "streams": [
+  {
+   "reasoning_in": "reasoning",
+   "streams": 1,
+   "stop_rule": false,
+   "tokens_per_s": 171067
+  },
+  {
+   "reasoning_in": "reasoning",
+   "streams": 1,
+   "stop_rule": true,
+   "tokens_per_s": 52429
+  },
+  {
+   "reasoning_in": "reasoning",
+   "streams": 32,
+   "stop_rule": false,
+   "tokens_per_s": 162706
+  },
+  {
+   "reasoning_in": "reasoning",
+   "streams": 32,
+   "stop_rule": true,
+   "tokens_per_s": 47262
+  },
+  {
+   "reasoning_in": "reasoning",
+   "streams": 64,
+   "stop_rule": true,
+   "tokens_per_s": 47349
+  },
+  {
+   "reasoning_in": "content",
+   "streams": 1,
+   "stop_rule": false,
+   "tokens_per_s": 157037
+  },
+  {
+   "reasoning_in": "content",
+   "streams": 1,
+   "stop_rule": true,
+   "tokens_per_s": 50498
+  },
+  {
+   "reasoning_in": "content",
+   "streams": 32,
+   "stop_rule": false,
+   "tokens_per_s": 147048
+  },
+  {
+   "reasoning_in": "content",
+   "streams": 32,
+   "stop_rule": true,
+   "tokens_per_s": 45817
+  },
+  {
+   "reasoning_in": "content",
+   "streams": 64,
+   "stop_rule": true,
+   "tokens_per_s": 45034
+  }
+ ]
+}

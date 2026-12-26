@@ -1,4 +1,11 @@
-from rbs.answers import extract_answer, latex_match, normalize_latex, numeric_match, split_marker
+from rbs.answers import (
+    extract_answer,
+    has_answer,
+    latex_match,
+    normalize_latex,
+    numeric_match,
+    split_marker,
+)
 
 
 def test_split_marker_takes_first_line_after_marker() -> None:
@@ -29,3 +36,15 @@ def test_latex_normalisation_matches_equivalent_forms() -> None:
     assert latex_match("\\text{(A)}", "(A)")
     assert latex_match("10", "10.0")
     assert not latex_match("\\frac{1}{3}", "\\frac{1}{2}")
+
+
+def test_marker_matches_bold_and_other_case() -> None:
+    assert split_marker("work **Final Answer:** 42")[1] == "42"
+    assert extract_answer("**Final answer: 1,200**", numeric=True) == "1,200"
+
+
+def test_has_answer_needs_a_filled_marker_for_latex() -> None:
+    assert has_answer("Final answer: x+1", numeric=False)
+    assert not has_answer("Final answer:", numeric=False)
+    assert not has_answer("got 7 so far", numeric=False)
+    assert has_answer("got 7 so far", numeric=True)

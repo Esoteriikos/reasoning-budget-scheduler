@@ -12,8 +12,8 @@ build/
 node_modules/
 *.log
 results/raw/
-data/
-models/
+/data/
+/models/
 *.pt
 *.safetensors
 *.gguf

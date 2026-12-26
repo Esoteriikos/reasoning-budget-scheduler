@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 
+import rbs
 from rbs.batch import PlannedPolicy
 from rbs.core import Generation, Item, Request
 from rbs.estimator import BudgetEstimator, features
@@ -165,7 +166,9 @@ def main() -> None:
             "python": platform.python_version(),
         },  # fmt: skip
         "commit": subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True
+            ["git", "-C", str(Path(rbs.__file__).parent), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
         ).stdout.strip(),
         "command": "uv run python scripts/measure_client.py",
         "estimate_level_us": round(1e6 * seconds_each(lambda: policy.plan(question(0)), 500), 1),

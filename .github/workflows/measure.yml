@@ -1,22 +1,35 @@
 name: measure
 
-# Client measurements on a GitHub runner. The JSON is attached to the run.
+# Measurements that need no GPU, on a GitHub runner. The JSON files are attached to the run.
 on:
   workflow_dispatch:
+    inputs:
+      before:
+        description: Older commit to measure on the same machine, for a before and after
+        default: ""
   pull_request:
-    paths: [scripts/measure_client.py, .github/workflows/measure.yml]
+    paths: ["scripts/measure_*.py", .github/workflows/measure.yml]
 
 jobs:
-  client:
+  measure:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
       - run: uv sync --locked
-      - run: uv run --no-sync python scripts/measure_client.py results/client/github-ubuntu.json
+      - run: uv run --no-sync python scripts/measure_client.py out/client.json
+      - if: inputs.before != ''
+        env:
+          BEFORE: ${{ inputs.before }}
+        run: |
+          git worktree add ../before "$BEFORE"
+          PYTHONPATH=../before/src uv run --no-sync python scripts/measure_client.py out/client-before.json
+      - run: uv run --no-sync python scripts/measure_sharing.py out/sharing.json
       - uses: actions/upload-artifact@v4
         with:
-          name: client
-          path: results/client/github-ubuntu.json
+          name: measurements
+          path: out
